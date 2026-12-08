@@ -1,0 +1,178 @@
+{
+  "all": {
+    "metal-before": {
+      "clips": 2620,
+      "audio_s": 19452.481,
+      "proc_s": 189.170782249,
+      "word_errors": 940,
+      "reference_words": 53027,
+      "wer": 0.01772681841326117,
+      "rtfx": 102.83026146392557,
+      "p50_ms": 62.697979000000004,
+      "p95_ms": 143.629709,
+      "coreml_chunks": 0,
+      "metal_chunks": 2620
+    },
+    "hybrid-ane": {
+      "clips": 2620,
+      "audio_s": 19452.481,
+      "proc_s": 172.718406323,
+      "word_errors": 945,
+      "reference_words": 53027,
+      "wer": 0.01782111000056575,
+      "rtfx": 112.62540810862967,
+      "p50_ms": 46.945854,
+      "p95_ms": 151.791209,
+      "coreml_chunks": 2035,
+      "metal_chunks": 585
+    },
+    "metal-after": {
+      "clips": 2620,
+      "audio_s": 19452.481,
+      "proc_s": 220.735603613,
+      "word_errors": 940,
+      "reference_words": 53027,
+      "wer": 0.01772681841326117,
+      "rtfx": 88.12570641800336,
+      "p50_ms": 64.02643699999999,
+      "p95_ms": 190.267583,
+      "coreml_chunks": 0,
+      "metal_chunks": 2620
+    },
+    "identical_hybrid_vs_before": 2606,
+    "speedup_vs_before": 1.0952554871032822,
+    "speedup_vs_after": 1.2780085707843043
+  },
+  "coreml_only": {
+    "metal-before": {
+      "clips": 2035,
+      "audio_s": 10476.216,
+      "proc_s": 115.17745712,
+      "word_errors": 571,
+      "reference_words": 29327,
+      "wer": 0.01947011286527773,
+      "rtfx": 90.95717392931448,
+      "p50_ms": 52.097333000000006,
+      "p95_ms": 83.18825000000001,
+      "coreml_chunks": 0,
+      "metal_chunks": 2035
+    },
+    "hybrid-ane": {
+      "clips": 2035,
+      "audio_s": 10476.216,
+      "proc_s": 92.330301031,
+      "word_errors": 576,
+      "reference_words": 29327,
+      "wer": 0.019640604221365977,
+      "rtfx": 113.46454937347815,
+      "p50_ms": 41.4955,
+      "p95_ms": 62.242917,
+      "coreml_chunks": 2035,
+      "metal_chunks": 0
+    },
+    "metal-after": {
+      "clips": 2035,
+      "audio_s": 10476.216,
+      "proc_s": 132.216301415,
+      "word_errors": 571,
+      "reference_words": 29327,
+      "wer": 0.01947011286527773,
+      "rtfx": 79.23543381475552,
+      "p50_ms": 53.423249999999996,
+      "p95_ms": 92.409542,
+      "coreml_chunks": 0,
+      "metal_chunks": 2035
+    },
+    "identical_hybrid_vs_before": 2021,
+    "speedup_vs_before": 1.2474502501765812,
+    "speedup_vs_after": 1.4319925304977423
+  },
+  "metal_only": {
+    "metal-before": {
+      "clips": 585,
+      "audio_s": 8976.265,
+      "proc_s": 73.993325129,
+      "word_errors": 369,
+      "reference_words": 23700,
+      "wer": 0.015569620253164556,
+      "rtfx": 121.3118208210102,
+      "p50_ms": 119.895292,
+      "p95_ms": 186.410458,
+      "coreml_chunks": 0,
+      "metal_chunks": 585
+    },
+    "hybrid-ane": {
+      "clips": 585,
+      "audio_s": 8976.265,
+      "proc_s": 80.388105292,
+      "word_errors": 369,
+      "reference_words": 23700,
+      "wer": 0.015569620253164556,
+      "rtfx": 111.6616067438685,
+      "p50_ms": 120.554584,
+      "p95_ms": 202.934791,
+      "coreml_chunks": 0,
+      "metal_chunks": 585
+    },
+    "metal-after": {
+      "clips": 585,
+      "audio_s": 8976.265,
+      "proc_s": 88.519302198,
+      "word_errors": 369,
+      "reference_words": 23700,
+      "wer": 0.015569620253164556,
+      "rtfx": 101.40460642043796,
+      "p50_ms": 122.01320799999999,
+      "p95_ms": 308.474833,
+      "coreml_chunks": 0,
+      "metal_chunks": 585
+    },
+    "identical_hybrid_vs_before": 585,
+    "speedup_vs_before": 0.9204511645128126,
+    "speedup_vs_after": 1.101149254313986
+  },
+  "outside_pilot": {
+    "metal-before": {
+      "clips": 2460,
+      "audio_s": 18597.7759,
+      "proc_s": 179.945956582,
+      "word_errors": 900,
+      "reference_words": 50628,
+      "wer": 0.0177767243422612,
+      "rtfx": 103.35200775420111,
+      "p50_ms": 62.86333350000001,
+      "p95_ms": 145.88162499999999,
+      "coreml_chunks": 0,
+      "metal_chunks": 2460
+    },
+    "hybrid-ane": {
+      "clips": 2460,
+      "audio_s": 18597.7759,
+      "proc_s": 165.534640622,
+      "word_errors": 905,
+      "reference_words": 50628,
+      "wer": 0.017875483921940428,
+      "rtfx": 112.3497524754846,
+      "p50_ms": 47.134271,
+      "p95_ms": 154.66216699999998,
+      "coreml_chunks": 1875,
+      "metal_chunks": 585
+    },
+    "metal-after": {
+      "clips": 2460,
+      "audio_s": 18597.7759,
+      "proc_s": 210.32008278,
+      "word_errors": 900,
+      "reference_words": 50628,
+      "wer": 0.0177767243422612,
+      "rtfx": 88.42605829255845,
+      "p50_ms": 64.56097899999999,
+      "p95_ms": 191.514542,
+      "coreml_chunks": 0,
+      "metal_chunks": 2460
+    },
+    "identical_hybrid_vs_before": 2447,
+    "speedup_vs_before": 1.08705921555663,
+    "speedup_vs_after": 1.2705502726783815
+  }
+}

@@ -1,0 +1,2 @@
+# Optional Core ML export and diagnostics (in addition to requirements.txt).
+coremltools==9.0

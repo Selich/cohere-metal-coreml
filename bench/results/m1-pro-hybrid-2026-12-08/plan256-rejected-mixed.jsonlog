@@ -1,0 +1,24 @@
+Torch version 2.15.0 has not been tested with coremltools. You may run into unexpected errors. Torch 2.7.0 is the most recent version that has been tested.
+{"preferred_operation_counts": {"MLCPUComputeDevice": 3672}, "estimated_cost_weights": {}}
+{
+  "frames": 131,
+  "bucket": 256,
+  "units": "ane",
+  "padded_vs_exact": {
+    "max_abs": 9.052455425262451e-07,
+    "relative_rmse": 9.84509005529422e-07,
+    "cosine": 0.9999999999994964
+  },
+  "exact_vs_reference": {
+    "max_abs": 5.811452865600586e-07,
+    "relative_rmse": 9.570116210809823e-07,
+    "cosine": 0.9999999999995242
+  },
+  "coreml_vs_reference": {
+    "max_abs": 0.0073425546288490295,
+    "relative_rmse": 0.00793837731398016,
+    "cosine": 0.9999685493637274
+  },
+  "finite": true
+}
+E5RT encountered an STL exception. msg = MILCompilerForANE error: failed to compile ANE model using ANEF. Error=_ANECompiler : ANECCompile() FAILED.E5RT encountered an STL exception. msg = MILCompilerForANE error: failed to compile ANE model using ANEF. Error=_ANECompiler : ANECCompile() FAILED.

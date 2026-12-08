@@ -3,3 +3,10 @@
 .venv/
 __pycache__/
 bench/data/
+
+# Local macOS metadata and generated inference artifacts
+.DS_Store
+*.mlpackage/
+*.mlmodelc/
+weights.bin
+*.safetensors

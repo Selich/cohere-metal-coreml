@@ -1,0 +1,4 @@
+run                                clips    WER   RTFx  p50 ms  p95 ms load s
+metal-before                         160  1.67%     93    56.2    86.1   0.18
+hybrid-ane                           160  1.67%    122    43.5    62.0  42.90
+metal-after                          160  1.67%     93    56.1    86.3   0.15

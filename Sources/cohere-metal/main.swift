@@ -3,7 +3,7 @@ import CohereMetal
 import Foundation
 
 let usage = """
-cohere-metal: Cohere Transcribe 2.0 Nano on the Mac's GPU.
+cohere-metal: Cohere Transcribe 2.0 Nano on Metal or hybrid Core ML + Metal.
 
   cohere-metal transcribe [--verbatim] [--timing] <audio>...
       Prints the transcript of each file (any format macOS can read: wav, m4a, mp3, flac, ...).
@@ -15,6 +15,8 @@ cohere-metal: Cohere Transcribe 2.0 Nano on the Mac's GPU.
   cohere-metal profile <audio>         GPU time per kernel (one compute pass each, so slower than a real run)
 
 Developer probes: gemmbench, gemvbench, stepbench [cfg...], idlebench <audio> [gap s] [n] (see main.swift).
+Global options: --backend metal|hybrid (default metal), --coreml-units ane|gpu|all|cpu (default ane).
+Set COHERE_COREML_DIR to the exported encoder packages (default <weights>/coreml).
 The model is read from ~/.cache/cohere-metal/nano, or $COHERE_METAL_DIR (make it with tools/export.py).
 """
 
@@ -69,7 +71,17 @@ func fail(_ message: String) -> Never {
     exit(2)
 }
 
-let args = Array(CommandLine.arguments.dropFirst())
+var args = Array(CommandLine.arguments.dropFirst())
+func takeOption(_ name: String, default fallback: String) -> String {
+    guard let i = args.firstIndex(of: name) else { return fallback }
+    guard i + 1 < args.count else { fail("missing value for \(name)") }
+    let value = args[i + 1]
+    args.removeSubrange(i...i + 1)
+    return value
+}
+guard let backend = Engine.EncoderBackend(rawValue: takeOption("--backend", default: "metal")) else { fail("invalid backend") }
+guard let units = Engine.CoreMLUnits(rawValue: takeOption("--coreml-units", default: "ane")) else { fail("invalid Core ML compute units") }
+let coreMLDir = ProcessInfo.processInfo.environment["COHERE_COREML_DIR"].map { URL(fileURLWithPath: $0) }
 let mode: Engine.Mode = args.contains("--verbatim") ? .verbatim : .clean
 // COHERE_METAL_INT4: decoder roles kept at 4 bits ("all", the default; "none" for an all-int8 decoder; or a comma list
 // of Engine.Role names). The encoder always runs in fp16.
@@ -84,20 +96,20 @@ do {
     case "transcribe":
         let files = args.dropFirst().filter { !$0.hasPrefix("--") }
         if files.isEmpty { fail(usage) }
-        let engine = try Engine(int4: int4)
+        let engine = try Engine(int4: int4, backend: backend, coreMLDirectory: coreMLDir, coreMLUnits: units)
         for path in files {
             let audio = try readAudio(path)
             let (text, t) = try engine.transcribe(audio, mode: mode)
             print(files.count > 1 ? "\(path): \(text)" : text)
             if args.contains("--timing") {
-                fail0(String(format: "  %.1f s of audio in %.1f ms (encoder GPU %.1f, decoder %.1f; %d tokens)",
-                             Double(audio.count) / 16000, t.total * 1000, t.encoder * 1000, t.decoder * 1000, t.tokens))
+                fail0(String(format: "  %.1f s of audio in %.1f ms (encoder %.1f, decoder %.1f; %d tokens, Core ML %.1f ms, hybrid/Metal chunks %d/%d)",
+                             Double(audio.count) / 16000, t.total * 1000, t.encoder * 1000, t.decoder * 1000, t.tokens, t.coreMLSeconds * 1000, t.coreMLChunks, t.metalChunks))
             }
         }
 
     case "bench":
         guard args.count > 1 else { fail(usage) }
-        let engine = try Engine(int4: int4)
+        let engine = try Engine(int4: int4, backend: backend, coreMLDirectory: coreMLDir, coreMLUnits: units)
         let audio = try readAudio(args[1])
         let n = args.count > 2 ? Int(args[2]) ?? 20 : 20
         _ = try engine.transcribe(audio)
@@ -109,20 +121,27 @@ do {
             last = t
         }
         totals.sort()
-        print(String(format: "%.1f s of audio: p50 %.2f ms, min %.2f ms (encoder GPU %.2f, decoder %.2f; %d tokens, %d steps)",
+        print(String(format: "%.1f s of audio: p50 %.2f ms, min %.2f ms (encoder %.2f, decoder %.2f; %d tokens, %d steps; Core ML %.2f ms; hybrid/Metal chunks %d/%d)",
                      Double(audio.count) / 16000, totals[n / 2] * 1000, totals[0] * 1000, last.encoder * 1000,
-                     last.decoder * 1000, last.tokens, last.steps))
+                     last.decoder * 1000, last.tokens, last.steps, last.coreMLSeconds * 1000, last.coreMLChunks, last.metalChunks))
 
     case "eval":
         guard let manifest = option("--manifest", in: args), let outPath = option("--out", in: args) else { fail(usage) }
         let t0 = Date()
-        let engine = try Engine(int4: int4)
+        let engine = try Engine(int4: int4, backend: backend, coreMLDirectory: coreMLDir, coreMLUnits: units)
         let loadS = Date().timeIntervalSince(t0)
         print(String(format: "model loaded in %.2f s", loadS))
         let clips = try String(contentsOfFile: manifest, encoding: .utf8).split(separator: "\n").compactMap {
             try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
         }
-        if let first = clips.first, let wav = first["wav"] as? String { _ = try? engine.transcribe(try readAudio(wav), mode: mode) }  // warm-up
+        // Warm up the shortest and longest clip (both Core ML buckets in the pilot).
+        let byDuration = clips.sorted { ($0["dur"] as? Double ?? 0) < ($1["dur"] as? Double ?? 0) }
+        if let shortest = byDuration.first, let wav = shortest["wav"] as? String {
+            _ = try engine.transcribe(try readAudio(wav), mode: mode)
+        }
+        if let longest = byDuration.last, let wav = longest["wav"] as? String, wav != byDuration.first?["wav"] as? String {
+            _ = try engine.transcribe(try readAudio(wav), mode: mode)
+        }
         FileManager.default.createFile(atPath: outPath, contents: nil)
         let out = try FileHandle(forWritingTo: URL(fileURLWithPath: outPath))
         var failed = 0
@@ -133,11 +152,16 @@ do {
             do {
                 let audio = try readAudio(clip["wav"] as? String ?? "")
                 let start = DispatchTime.now().uptimeNanoseconds
-                let (text, _) = try engine.transcribe(audio, mode: mode)
+                let (text, timing) = try engine.transcribe(audio, mode: mode)
                 let s = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
                 row["hyp"] = text
                 row["proc_s"] = s
                 row["dur"] = Double(audio.count) / 16000
+                row["coreml_chunks"] = timing.coreMLChunks
+                row["metal_chunks"] = timing.metalChunks
+                row["coreml_s"] = timing.coreMLSeconds
+                row["encoder_s"] = timing.encoder
+                row["decoder_s"] = timing.decoder
                 audioS += Double(audio.count) / 16000
                 procS += s
             } catch {
@@ -150,18 +174,19 @@ do {
         }
         try out.close()
         let meta: [String: Any] = [
-            "engine": "cohere-metal", "model": engine.model.config.model, "mode": mode.rawValue,
+            "engine": "cohere-metal", "backend": backend.rawValue, "coreml_units": units.rawValue, "model": engine.model.config.model, "mode": mode.rawValue,
             "int4": int4.count == Engine.Role.allCases.count ? "all" : int4.map(\.rawValue).sorted().joined(separator: ","),
             "load_s": loadS, "clips": clips.count, "failed": failed, "audio_s": audioS, "proc_s": procS,
             "chip": chipName(), "macos": ProcessInfo.processInfo.operatingSystemVersionString,
-            "timing": "wall clock around Engine.transcribe on 16 kHz samples in memory (features + GPU + detokenize)",
+            "timing": "wall clock around Engine.transcribe on 16 kHz samples in memory (features + Metal/Core ML encoder + Metal decoder + detokenize)",
         ]
         try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: outPath + ".meta.json"))
         print(String(format: "%.0f s of audio in %.1f s: %.0fx real time", audioS, procS, audioS / max(procS, 1e-9)))
 
     case "profile":
+        guard backend == .metal else { fail("GPU kernel profile only supports --backend metal") }
         guard args.count > 1 else { fail(usage) }
-        let engine = try Engine(int4: int4)
+        let engine = try Engine(int4: int4, backend: backend, coreMLDirectory: coreMLDir, coreMLUnits: units)
         let audio = try readAudio(args[1])
         _ = try engine.transcribe(audio)
         _ = try engine.transcribe(audio)
@@ -223,7 +248,7 @@ do {
         // so the first run after a pause is slower. COHERE_HEARTBEAT=<ms> transcribes 1 s of silence that often during
         // the gap, which keeps the clocks up (see README, "Latency after idle").
         guard args.count > 1 else { fail(usage) }
-        let engine = try Engine(int4: int4)
+        let engine = try Engine(int4: int4, backend: backend, coreMLDirectory: coreMLDir, coreMLUnits: units)
         let audio = try readAudio(args[1])
         let gap = args.count > 2 ? Double(args[2]) ?? 5 : 5
         let n = args.count > 3 ? Int(args[3]) ?? 6 : 6

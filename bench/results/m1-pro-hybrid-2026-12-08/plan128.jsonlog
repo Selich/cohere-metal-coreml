@@ -1,0 +1,23 @@
+Torch version 2.15.0 has not been tested with coremltools. You may run into unexpected errors. Torch 2.7.0 is the most recent version that has been tested.
+{"preferred_operation_counts": {"MLCPUComputeDevice": 1, "MLNeuralEngineComputeDevice": 3190}, "estimated_cost_weights": {"MLCPUComputeDevice": 0.00048818045828922515, "MLNeuralEngineComputeDevice": 0.9995118195416979}}
+{
+  "frames": 44,
+  "bucket": 128,
+  "units": "ane",
+  "padded_vs_exact": {
+    "max_abs": 6.780028343200684e-07,
+    "relative_rmse": 9.639051892197746e-07,
+    "cosine": 0.9999999999995299
+  },
+  "exact_vs_reference": {
+    "max_abs": 7.450580596923828e-07,
+    "relative_rmse": 1.1014488180163162e-06,
+    "cosine": 0.9999999999993895
+  },
+  "coreml_vs_reference": {
+    "max_abs": 0.018683895468711853,
+    "relative_rmse": 0.019010342997879945,
+    "cosine": 0.9998248443357818
+  },
+  "finite": true
+}

@@ -4,9 +4,15 @@ import Metal
 /// Cohere Transcribe 2.0 Nano on the GPU: audio in, text out. Not thread-safe; one transcription at a time.
 public final class Engine {
     public enum Mode: String { case verbatim, clean }
+    public enum EncoderBackend: String { case metal, hybrid }
+    public enum CoreMLUnits: String { case ane, gpu, all, cpu }
+    public let backend: EncoderBackend
+    private let coreML: CoreMLEncoder?
 
     public struct Timing {
         public var mel: Double = 0, encoder: Double = 0, decoder: Double = 0, cpuEncode: Double = 0, tokens = 0, steps = 0
+        public var coreMLChunks = 0, metalChunks = 0
+        public var coreMLSeconds: Double = 0
         public var total: Double { mel + encoder + decoder }
         public init() {}
     }
@@ -38,10 +44,14 @@ public final class Engine {
     /// `int4`: decoder roles stored at 4 bits; the rest are int8. All 4-bit scores the same as fp16 (see README, Accuracy)
     /// and reads 37% fewer bytes per token than int8.
     /// `rows`: rows per simdgroup in a role's matrix-vector product (tuning).
-    public init(folder: URL = Model.defaultFolder, int4: Set<Role> = Set(Role.allCases), rows: [Role: Int] = [:]) throws {
+    public init(folder: URL = Model.defaultFolder, int4: Set<Role> = Set(Role.allCases), rows: [Role: Int] = [:],
+                backend: EncoderBackend = .metal, coreMLDirectory: URL? = nil, coreMLUnits: CoreMLUnits = .ane) throws {
         gpu = try GPU()
         model = try Model(device: gpu.device, folder: folder)
         cfg = model.config
+        self.backend = backend
+        coreML = backend == .hybrid ? try CoreMLEncoder(directory: coreMLDirectory ?? folder.appendingPathComponent("coreml"),
+                                                        weights: folder, units: coreMLUnits) : nil
         detok = try Detokenizer(folder: folder)
 
         maxFrames = Int(Engine.maxClipSeconds * 16000) / cfg.mel.hop + 1
@@ -112,6 +122,7 @@ public final class Engine {
         guard cfg.decoder.dim == 1024 else { throw EngineError.badModel("dec_next expects a decoder width of 1024") }
         guard cfg.prompts.values.allSatisfy({ $0.count <= Engine.maxRows }) else { throw EngineError.badModel("prompt longer than \(Engine.maxRows)") }
         try quantizeDecoder(int4: int4, rows: rows)
+        try coreML?.preload()
     }
 
     /// The decoder's matrices, by role. Each is stored as int8 (a scale per row) or 4-bit (a scale and offset per group
@@ -227,6 +238,8 @@ public final class Engine {
             let (text, t) = try transcribeChunk(Array(chunk), mode: mode)
             timing.mel += t.mel; timing.encoder += t.encoder; timing.decoder += t.decoder
             timing.tokens += t.tokens; timing.steps += t.steps; timing.cpuEncode += t.cpuEncode
+            timing.coreMLChunks += t.coreMLChunks; timing.metalChunks += t.metalChunks
+            timing.coreMLSeconds += t.coreMLSeconds
             if !text.isEmpty { texts.append(text) }
         }
         return (texts.joined(separator: " "), timing)
@@ -284,11 +297,36 @@ public final class Engine {
         st[0] = Int32(prompt.count - 1); st[1] = 0; st[2] = Int32(prompt.count); st[3] = Int32(maxLen); st[4] = Int32(cfg.eos)
 
         let t1 = Date()
-        let cb = gpu.queue.makeCommandBuffer()!
-        let pass = Pass(cb, profiler: profiler)
-        try encodeEncoder(pass, samples: audio.count, T: T, T1: T1, T2: T2, T3: T3)
-        encodeEmbedding(pass, rows: prompt.count)
-        pass.end()
+        let cb: MTLCommandBuffer
+        var hybridPrefix: Double = 0
+        if let coreML, let bucket = coreML.bucket(for: T3) {
+            let front = gpu.queue.makeCommandBuffer()!
+            let pass = Pass(front, profiler: profiler)
+            try encodeFrontend(pass, samples: audio.count, T: T, T1: T1, T2: T2, T3: T3)
+            pass.end()
+            front.commit()
+            front.waitUntilCompleted()
+            if let error = front.error { throw error }
+            let start = Date()
+            try coreML.encode(input: x, output: enc, frames: T3, dim: cfg.encoder.dim, bucket: bucket)
+            timing.coreMLSeconds = Date().timeIntervalSince(start)
+            hybridPrefix = Date().timeIntervalSince(t1)
+            timing.coreMLChunks = 1
+            cb = gpu.queue.makeCommandBuffer()!
+            let tail = Pass(cb, profiler: profiler)
+            try encodeCrossKV(tail, T3: T3)
+            encodeEmbedding(tail, rows: prompt.count)
+            tail.end()
+        } else {
+            timing.metalChunks = 1
+            cb = gpu.queue.makeCommandBuffer()!
+            let pass = Pass(cb, profiler: profiler)
+            try encodeFrontend(pass, samples: audio.count, T: T, T1: T1, T2: T2, T3: T3)
+            try encodeConformer(pass, T3: T3)
+            try encodeCrossKV(pass, T3: T3)
+            encodeEmbedding(pass, rows: prompt.count)
+            pass.end()
+        }
         cb.commit()
         timing.cpuEncode = Date().timeIntervalSince(t1)
 
@@ -317,7 +355,7 @@ public final class Engine {
         for c in inflight { c.waitUntilCompleted() }
         if let error = cb.error ?? inflight.compactMap(\.error).first { throw error }
         let end = Date()
-        timing.encoder = cb.gpuEndTime - cb.gpuStartTime  // GPU time of the encoder
+        timing.encoder = hybridPrefix + cb.gpuEndTime - cb.gpuStartTime  // includes Core ML handoff when hybrid
         timing.decoder = end.timeIntervalSince(t1) - timing.encoder
         let count = Int(st[0]) + 2
         let ids = (prompt.count..<min(count, maxLen)).map { Int(tok[$0]) }
@@ -414,8 +452,8 @@ public final class Engine {
                                threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
     }
 
-    private func encodeEncoder(_ pass: Pass, samples: Int, T: Int, T1: Int, T2: Int, T3: Int) throws {
-        let c = cfg.encoder, D = c.dim, F = c.ffn
+    private func encodeFrontend(_ pass: Pass, samples: Int, T: Int, T1: Int, T2: Int, T3: Int) throws {
+        let D = cfg.encoder.dim
         // features
         var p = try gpu.pipeline("mel_frames")
         var e = pass.begin("mel")
@@ -469,6 +507,12 @@ public final class Engine {
         try gemm(pass, x: (sub2, 0), w: "sub.pw2.w", bias: "sub.pw2.b", out: (sub2p, 0), M: T3 * 16, N: 256, K: 256, epi: .silu)
         try gemm(pass, x: (sub2p, 0), w: "sub.out.w", bias: "sub.out.b", out: (x, 0), M: T3, N: D, K: 4096, epi: .float)
 
+    }
+
+    private func encodeConformer(_ pass: Pass, T3: Int) throws {
+        let c = cfg.encoder, D = c.dim, F = c.ffn
+        var p: MTLComputePipelineState
+        var e: MTLComputeCommandEncoder
         var tBytes = Int32(T3)
         for i in 0..<c.layers {
             let o = "enc.\(i)."
@@ -509,8 +553,11 @@ public final class Engine {
         }
         try rmsnorm(pass, x: x, w: "enc.out_norm", y: enc, rows: T3, D: D, eps: c.eps)
 
-        // cross-attention keys and values for every decoder layer, once per clip
-        let dc = cfg.decoder, DD = dc.dim
+    }
+
+    private func encodeCrossKV(_ pass: Pass, T3: Int) throws {
+        // Cross-attention keys and values for every decoder layer, once per clip.
+        let dc = cfg.decoder, DD = dc.dim, D = cfg.encoder.dim
         for i in 0..<dc.layers {
             let off = i * maxT3 * 2 * DD * 2
             try gemm(pass, x: (enc, 0), w: "dec.\(i).cross.kv.w", bias: nil, out: (crossKV, off), M: T3, N: 2 * DD, K: D, epi: .store)

@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 
 import numpy as np
@@ -34,12 +33,13 @@ ALIGN = 16384
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, default=Path.home() / ".cache/cohere-metal/nano")
+    parser.add_argument("--revision", help="Hugging Face model commit or tag (pin for reproducibility)")
     args = parser.parse_args()
 
     from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
 
-    model = AutoModelForSpeechSeq2Seq.from_pretrained(MODEL_ID, dtype=torch.float32).eval()
-    processor = AutoProcessor.from_pretrained(MODEL_ID)
+    model = AutoModelForSpeechSeq2Seq.from_pretrained(MODEL_ID, revision=args.revision, dtype=torch.float32).eval()
+    processor = AutoProcessor.from_pretrained(MODEL_ID, revision=args.revision)
     sd = {k: v.detach().float() for k, v in model.state_dict().items()}
     enc_cfg, dec_cfg = model.config.encoder_config, model.config.decoder_config
 
@@ -150,7 +150,7 @@ def main() -> None:
         prompts[mode] = ids["decoder_input_ids"][0].tolist()
     config = {
         "model": MODEL_ID,
-        "revision": Path(model.config._name_or_path).name,
+        "revision": args.revision or getattr(model.config, "_commit_hash", None) or "unspecified",
         "mel": {"n_fft": fe.n_fft, "hop": fe.hop_length, "win": fe.win_length, "bins": fe.feature_size,
                 "preemphasis": fe.preemphasis, "log_guard": 2.0**-24, "norm_eps": 1e-5,
                 "max_clip_s": fe.max_audio_clip_s, "overlap_s": fe.overlap_chunk_second,
@@ -171,6 +171,10 @@ def main() -> None:
     vocab = tok.convert_ids_to_tokens(list(range(dec_cfg.vocab_size)))
     special = sorted(set(tok.all_special_ids) | {t.id for t in []} | set(tok.added_tokens_decoder.keys()))
     (args.out / "vocab.json").write_text(json.dumps({"pieces": vocab, "special": special}, ensure_ascii=False))
+    # Keep the model's separate license and attribution with exported inference artifacts.
+    repo = Path(__file__).resolve().parent.parent
+    (args.out / "MODEL_LICENSE.txt").write_bytes((repo / "licenses/Apache-2.0.txt").read_bytes())
+    (args.out / "MODEL_NOTICE.md").write_bytes((repo / "MODEL_NOTICE.md").read_bytes())
     print(f"wrote {len(tensors)} tensors, {offset / 2**20:.1f} MiB, to {args.out}")
 
 
