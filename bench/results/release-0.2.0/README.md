@@ -1,0 +1,3 @@
+# 0.2.0 release check
+
+Same frozen 160-clip LibriSpeech pilot IDs as the initial hybrid benchmark, M1 Pro 16 GB, macOS 26.7.3, AC power, same model/cache and INT4 verbatim settings. Previous executable built at `e71d8c8`; candidate 0.2.0. Serial old/new/old for each backend using `bench/release_regression.py`. All 160 output transcripts and routing counts matched each neighboring control for both backends; no failures. `analysis.json` contains exact metrics and comparisons. Raw JSONL receipts contain generated transcripts on the public dataset, no audio or local paths. See [release validation](../../release-validation-0.2.0.md).

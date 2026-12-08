@@ -2,11 +2,29 @@
 
 **Hybrid Neural Engine + Metal transcription for Apple Silicon.**
 
+**Version:** `0.2.0` · **License:** MIT (source) / Apache-2.0 (model) · **Platform:** Apple Silicon, macOS 26+
+
+[Quick start](#quick-start) · [Benchmarks](#m1-pro-core-ml--metal-vs-metal) · [Changelog](CHANGELOG.md) · [Model notice](MODEL_NOTICE.md) · [Launch & contribution guide](docs/launch.md)
+
 An independent MIT-licensed fork of [Bradley Farquharson's cohere-metal](https://github.com/BradleyFarquharson/cohere-metal), running [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) locally. It preserves the original highly optimized INT4 Metal decoder and adds an optional Core ML Conformer encoder for the Apple Neural Engine (ANE). No Python, PyTorch or MLX is needed at inference time; Core ML is an Apple system framework used by the hybrid backend.
 
 On an M1 Pro, the hybrid backend reached **113× real time** across all 2,620 LibriSpeech test-clean clips, vs **103× / 88×** for bracketed Metal controls, with **1.78% / 1.77%** WER. On a matched 160-clip pilot covered entirely by Core ML, it reached **122× vs 93×** at identical 1.67% WER. The original upstream Metal result (397×) was measured on a different chip (M5 Pro), not directly comparable.
 
 The project is not affiliated with Cohere or Apple. Cohere Labs released the separate model under Apache 2.0. See [model notices](MODEL_NOTICE.md).
+
+## What's new in 0.2.0
+
+- Structural model validation before Metal buffer mapping, including the Nano tensor shapes, dtypes, byte ranges, config, prompts and tokenizer. Run `cohere-metal validate-model` without creating a GPU device.
+- Verified Core ML interfaces and index fingerprints; new exports also fingerprint the actual weight bytes. Previously validated index-only packages remain compatible.
+- The hybrid runtime permits the qualified 64/128-frame FP16 buckets by default. Unqualified buckets or mixed precision require explicit experimental opt-in.
+- Decoder state is synchronized before CPU reads, and completed GPU command-buffer errors are propagated. Invalid CLI options and malformed evaluation inputs fail clearly; existing results are not overwritten.
+- `--version`, stricter benchmark comparison, automated CLI/model contract tests, and new latency plots.
+
+See [CHANGELOG.md](CHANGELOG.md) for the release history and [release validation](bench/release-validation-0.2.0.md) for the checks. The detailed 2026-12-08 benchmark below is the original hybrid implementation (`e71d8c8`, 0.1.0); 0.2.0 keeps the model and kernels but hardens validation and decoder synchronization, so historical timings are not represented as new full-set results.
+
+### 0.2.0 release regression (160 clips)
+
+Both backends produced **160/160 identical transcripts and routing decisions** versus the previous version, with no failures. Warm RTFx: Metal 92.90× (prior controls 92.72× / 92.63×); hybrid 124.45× (prior controls 121.70× / 123.07×). All runs scored 1.67% WER. This verifies the hardening changes on the existing pilot, not a new full-set benchmark. [Raw release-check receipts](bench/results/release-0.2.0/).
 
 ## M1 Pro: Core ML + Metal vs Metal
 
@@ -21,6 +39,8 @@ Two exported buckets (64/128 frames); `--backend hybrid --coreml-units ane`. The
 | Metal (after) | 1.77% | 88 | 64.0 | 190.3 | 0.67 |
 
 ![M1 Pro throughput, pilot, Core-ML-covered clips and full test-clean with both Metal controls](bench/results/m1-pro-hybrid-2026-12-08/throughput.png)
+
+![Full LibriSpeech test-clean median and p95 latency, both Metal controls and hybrid](bench/results/m1-pro-hybrid-2026-12-08/latency-summary.png)
 
 - **9.5% higher throughput and 25.1% lower median latency than the faster Metal control** (28% higher throughput than the slower control). Full-set WER changed by +0.0094 percentage points, and 2,606/2,620 transcripts were identical to Metal-before.
 - 2,035 clips were encoded by Core ML; for these clips alone, RTFx was 113.46 vs 90.96 / 79.24 for Metal, and median latency was 41.5 vs 52.1 / 53.4 ms. 585 long clips used Metal fallback; their transcripts all matched Metal-before.
@@ -45,6 +65,8 @@ The hybrid was ~31% faster in RTFx and ~23% lower in median latency; 159/160 tra
 | 2.56–5.12 s | 46.9 ms | 36.5 ms | 47.1 ms |
 | 5.12–7.68 s | 63.9 ms | 47.1 ms | 63.7 ms |
 | 7.68–10.24 s | 80.8 ms | 57.8 ms | 81.3 ms |
+
+![Median latency by audio-duration stratum, 160-clip pilot](bench/results/m1-pro-hybrid-2026-12-08/latency-by-duration.png)
 
 Core ML's compute plan for both buckets preferred ANE for 3,190 operations and CPU for one operation, corresponding to 99.994% (64 frames) and 99.951% (128 frames) of estimated operation cost on ANE. This is planned placement, not a measured utilization or energy figure. On one real speech clip, FP32 padded encoder results matched the unpadded reference to ~1e-6 relative RMSE; Core ML FP16 relative RMSE versus reference was 1.83% / 1.90% for 64 / 128 frames, cosine similarity >0.9998. See [compute plan and raw receipts](bench/results/m1-pro-hybrid-2026-12-08/) and [experimental plan](bench/coreml-plan.md).
 
@@ -87,7 +109,7 @@ The M5 Pro numbers above are reported by the upstream project, not reproduced on
 
 ## Quick start
 
-You need macOS 26 or later on Apple Silicon, and Xcode 26 or later (it was built and tested with Xcode 27.1 and Swift 6.4). The one-time export also needs Python (tested with 3.12).
+You need macOS 26 or later on Apple Silicon and the matching Swift/SDK toolchain (tested here with Swift 6.2 and Command Line Tools SDK 26.0; upstream tested Xcode 27.1/Swift 6.4). Use Python 3.12 for the one-time export.
 
 ```bash
 git clone https://github.com/Selich/cohere-metal-coreml && cd cohere-metal-coreml
@@ -98,6 +120,8 @@ python3.12 -m venv .venv && .venv/bin/pip install -r tools/requirements.txt
 
 # 2. Build and transcribe
 swift build -c release
+.build/release/cohere-metal --version
+.build/release/cohere-metal validate-model
 .build/release/cohere-metal transcribe recording.m4a
 ```
 
@@ -117,9 +141,9 @@ The first Metal run after a build may be longer while macOS compiles the GPU ker
 .build/release/cohere-metal transcribe --backend metal --timing recording.m4a
 ```
 
-The encoder packages are roughly 677 MiB each before compilation, with compiled copies of similar size. `--compile` also stores compiled bundles; these are preferred on subsequent starts. A directory with matching packages is required; use `COHERE_COREML_DIR` to override the default `<weights>/coreml`. The exporter refuses to overwrite existing buckets: choose a fresh output folder if changing weights or precision. The engine checks index fingerprints to detect mismatched model exports. All model artifacts stay local. `--coreml-units ane` means CPU + Neural Engine, not an ANE-only restriction; `all`, `gpu`, and `cpu` are also available for diagnostics (not benchmarked here).
+The encoder packages are roughly 677 MiB each before compilation, with compiled copies of similar size. `--compile` also stores compiled bundles; these are preferred on subsequent starts. A directory with matching packages is required; use `COHERE_COREML_DIR` to override the default `<weights>/coreml`. The exporter refuses to overwrite existing buckets: choose a fresh output folder if changing weights or precision. The engine checks the model interface and index fingerprint. New Core ML exports contain a SHA-256 of the actual weights, checked once on initialization; existing index-only packages remain supported. The input, mask and output tensor shapes/types must match. `validate-model` checks structure and storage ranges, not numerical weight contents. All model artifacts stay local. `--coreml-units ane` means CPU + Neural Engine, not an ANE-only restriction; `all`, `gpu`, and `cpu` are also available for diagnostics (not benchmarked here).
 
-Core ML handles the 24 Conformer blocks and final RMSNorm after the Metal mel/subsampler pass. The unpadded feature/encoder results are copied through shared buffers once in each direction; the rest of the GPU path remains the same. Attention masks exclude padded keys and convolution inputs are masked so the real clip ends at the correct boundary. The decoder reuses the original cross-attention KV projection, INT4 weights, queued decoding and GPU token selection. Clips above the largest exported bucket (128 encoder frames, about 10.24 seconds by default) use the original Metal encoder; `--timing` reports the Core ML/Metal chunk counts. Additional buckets are available with `--buckets`, but the two 256-frame attempts were rejected in preflight (see above). Do not use larger sizes in production without independent validation.
+Core ML handles the 24 Conformer blocks and final RMSNorm after the Metal mel/subsampler pass. The unpadded feature/encoder results are copied through shared buffers once in each direction; the rest of the GPU path remains the same. Attention masks exclude padded keys and convolution inputs are masked so the real clip ends at the correct boundary. The decoder reuses the original cross-attention KV projection, INT4 weights, queued decoding and GPU token selection. Clips above the largest exported bucket (128 encoder frames, about 10.24 seconds by default) use the original Metal encoder; `--timing` reports the Core ML/Metal chunk counts. Additional buckets are available for research using `tools/export_coreml.py --experimental --buckets ...`; use `--backend hybrid --experimental-coreml` to explicitly allow them at runtime. The two 256-frame attempts were rejected in preflight (see above). The default runtime excludes those buckets and rejects unqualified precision.
 
 ### Reproduce the hybrid benchmarks
 
@@ -133,7 +157,16 @@ bench/hybrid.sh bench/data bench/data/m1-full --full
 .venv/bin/python bench/compare_hybrid.py bench/data/refs.jsonl bench/data/m1-full --exclude-pilot bench/data/pilot-refs.jsonl
 ```
 
-The runner performs serial Metal/hybrid/Metal controls and retains per-clip results and memory-pressure snapshots. Use AC power, avoid other accelerator workloads, and do not compare across chips without re-running both arms. To independently check encoder parity and device placement, run `tools/check_coreml.py --weights ~/.cache/cohere-metal/nano --package ~/.cache/cohere-metal/nano/coreml/encoder-64.mlpackage --audio /path/to/16khz-mono.flac` with an utterance that fits the selected bucket.
+The runner performs serial Metal/hybrid/Metal controls, refuses to overwrite earlier runs, verifies identical IDs and valid timings, and retains per-clip results, analysis and memory-pressure snapshots. Use AC power, avoid other accelerator workloads, and do not compare across chips without re-running both arms. To independently check encoder parity and device placement, run `tools/check_coreml.py --weights ~/.cache/cohere-metal/nano --package ~/.cache/cohere-metal/nano/coreml/encoder-64.mlpackage --audio /path/to/16khz-mono.flac` with an utterance that fits the selected bucket.
+
+### Release checks
+
+```bash
+swift build -c release
+python3 -m unittest discover -s tests -v
+```
+
+These contract tests require no model download or accelerator. Run with `.venv/bin/python` to also enable the optional benchmark-normalizer tests. The test fixture contains exported index metadata only; sparse files are used solely for structural checking. For actual speech checks against a previous version, see [release validation](bench/release-validation-0.2.0.md).
 
 ## Use it from Swift
 
@@ -190,6 +223,8 @@ tools/export.py         Hugging Face model -> weights.bin + index.json + vocab.j
 tools/reference.py      fp32 PyTorch reference over the exported weights
 tools/export_coreml.py  Core ML Conformer export from the same weights
 tools/check_coreml.py   numerical parity and compute-plan diagnostics
+tests/                  GPU-free CLI and model contract tests
+CHANGELOG.md            versioned changes and compatibility notes
 bench/                  LibriSpeech download, runners and scoring
 ```
 

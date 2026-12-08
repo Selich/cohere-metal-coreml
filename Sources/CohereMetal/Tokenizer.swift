@@ -4,7 +4,6 @@ import Foundation
 /// pieces (<0xNN>) joined into UTF-8, the leading space stripped, then trimmed (as the processor does).
 final class Detokenizer {
     private let pieces: [[UInt8]]
-    private let isByte: [Bool]
     private let special: Set<Int>
 
     private struct Vocab: Decodable {
@@ -12,22 +11,22 @@ final class Detokenizer {
         let special: [Int]
     }
 
-    init(folder: URL) throws {
+    init(folder: URL, vocabularySize: Int) throws {
         let vocab = try JSONDecoder().decode(Vocab.self, from: Data(contentsOf: folder.appendingPathComponent("vocab.json")))
+        guard vocab.pieces.count == vocabularySize,
+              vocab.special.allSatisfy({ (0..<vocabularySize).contains($0) }) else {
+            throw EngineError.badModel("tokenizer vocabulary size or special token IDs do not match the model")
+        }
         special = Set(vocab.special)
         var bytes: [[UInt8]] = []
-        var flags: [Bool] = []
         for piece in vocab.pieces {
             if piece.count == 6, piece.hasPrefix("<0x"), piece.hasSuffix(">"), let b = UInt8(piece.dropFirst(3).prefix(2), radix: 16) {
                 bytes.append([b])
-                flags.append(true)
             } else {
                 bytes.append(Array(piece.replacingOccurrences(of: "\u{2581}", with: " ").utf8))
-                flags.append(false)
             }
         }
         pieces = bytes
-        isByte = flags
     }
 
     func decode(_ ids: [Int]) -> String {

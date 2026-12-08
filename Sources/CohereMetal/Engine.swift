@@ -1,7 +1,7 @@
 import Foundation
 import Metal
 
-/// Cohere Transcribe 2.0 Nano on the GPU: audio in, text out. Not thread-safe; one transcription at a time.
+/// Cohere Transcribe 2.0 Nano on Metal or hybrid Core ML + Metal: audio in, text out. Not thread-safe; one transcription at a time.
 public final class Engine {
     public enum Mode: String { case verbatim, clean }
     public enum EncoderBackend: String { case metal, hybrid }
@@ -45,14 +45,16 @@ public final class Engine {
     /// and reads 37% fewer bytes per token than int8.
     /// `rows`: rows per simdgroup in a role's matrix-vector product (tuning).
     public init(folder: URL = Model.defaultFolder, int4: Set<Role> = Set(Role.allCases), rows: [Role: Int] = [:],
-                backend: EncoderBackend = .metal, coreMLDirectory: URL? = nil, coreMLUnits: CoreMLUnits = .ane) throws {
+                backend: EncoderBackend = .metal, coreMLDirectory: URL? = nil, coreMLUnits: CoreMLUnits = .ane,
+                allowExperimentalCoreML: Bool = false) throws {
         gpu = try GPU()
         model = try Model(device: gpu.device, folder: folder)
         cfg = model.config
         self.backend = backend
         coreML = backend == .hybrid ? try CoreMLEncoder(directory: coreMLDirectory ?? folder.appendingPathComponent("coreml"),
-                                                        weights: folder, units: coreMLUnits) : nil
-        detok = try Detokenizer(folder: folder)
+                                                        weights: folder, units: coreMLUnits, dim: cfg.encoder.dim,
+                                                        allowExperimental: allowExperimentalCoreML) : nil
+        detok = try Detokenizer(folder: folder, vocabularySize: cfg.decoder.vocab)
 
         maxFrames = Int(Engine.maxClipSeconds * 16000) / cfg.mel.hop + 1
         maxT1 = (maxFrames - 1) / 2 + 1
@@ -119,8 +121,6 @@ public final class Engine {
         (encCos, encSin) = ropeTables(maxT3 + 8, D / cfg.encoder.heads, cfg.encoder.rope_theta)
         (decCos, decSin) = ropeTables(maxLen + 8, cfg.decoder.head_dim, cfg.decoder.rope_theta)
         try warmPipelines()
-        guard cfg.decoder.dim == 1024 else { throw EngineError.badModel("dec_next expects a decoder width of 1024") }
-        guard cfg.prompts.values.allSatisfy({ $0.count <= Engine.maxRows }) else { throw EngineError.badModel("prompt longer than \(Engine.maxRows)") }
         try quantizeDecoder(int4: int4, rows: rows)
         try coreML?.preload()
     }
@@ -231,6 +231,7 @@ public final class Engine {
     /// Transcribes 16 kHz mono samples in [-1, 1).
     public func transcribe(_ audio: [Float], mode: Mode = .clean) throws -> (text: String, timing: Timing) {
         var timing = Timing()
+        guard audio.allSatisfy({ $0.isFinite }) else { throw EngineError.invalidInput("audio samples must be finite") }
         let limit = Int((cfg.mel.max_clip_s - cfg.mel.overlap_s) * 16000)
         let chunks = audio.count <= limit ? [audio[...]] : Engine.split(audio, config: cfg.mel)
         var texts: [String] = []
@@ -332,15 +333,22 @@ public final class Engine {
 
         // Decoder steps (the first feeds the whole prompt, each later one a token), committed in chunks as they are
         // encoded so the GPU never waits for the CPU. Up to an estimate of the length (speech runs at about 5 tokens a
-        // second) nothing waits; past it, chunks are smaller and one runs while the next is encoded, with `done` checked
-        // between them. Steps after the end token return at once, but still cost their launches (~40 µs each).
+        // second) nothing waits; past it, smaller batches are synchronized before checking `done`. Steps after the end token return at once, but still cost their launches (~40 µs each).
         let maxSteps = maxLen - prompt.count
         let estimate = min(1 + Int(Double(audio.count) / 16000 * 5) + 4, maxSteps)
         var encodedSteps = 0
         var inflight: [MTLCommandBuffer] = [cb]
-        while encodedSteps < maxSteps && st[1] == 0 {
+        // Shared decoder state is written by the GPU. Read it only after every pending writer
+        // completes, and check errors before discarding completed command buffers.
+        func drain() throws {
+            for buffer in inflight { buffer.waitUntilCompleted() }
+            let error = inflight.compactMap(\.error).first
+            inflight.removeAll(keepingCapacity: true)
+            if let error { throw error }
+        }
+        while encodedSteps < maxSteps {
             if encodedSteps >= estimate {
-                while inflight.count >= 2 { inflight.removeFirst().waitUntilCompleted() }
+                try drain()
                 if st[1] != 0 { break }
             }
             let n = min(encodedSteps < estimate ? min(8, estimate - encodedSteps) : 4, maxSteps - encodedSteps)
@@ -352,12 +360,12 @@ public final class Engine {
             inflight.append(cbStep)
             encodedSteps += n
         }
-        for c in inflight { c.waitUntilCompleted() }
-        if let error = cb.error ?? inflight.compactMap(\.error).first { throw error }
+        try drain()
         let end = Date()
         timing.encoder = hybridPrefix + cb.gpuEndTime - cb.gpuStartTime  // includes Core ML handoff when hybrid
         timing.decoder = end.timeIntervalSince(t1) - timing.encoder
         let count = Int(st[0]) + 2
+        guard count >= prompt.count, count <= maxLen + 1 else { throw EngineError.badModel("invalid decoder token count") }
         let ids = (prompt.count..<min(count, maxLen)).map { Int(tok[$0]) }
         timing.tokens = ids.count
         timing.steps = encodedSteps
@@ -570,6 +578,9 @@ public final class Engine {
     /// GPU milliseconds per decoder step, for tuning: `idle` steps return at once (what a step costs in launches alone);
     /// otherwise full steps over S cross-attention keys (the end token is disabled so every step runs).
     public func stepCost(steps: Int, S: Int, idle: Bool) throws -> Double {
+        guard steps > 0, steps < maxLen, S > 0, S <= maxT3 else {
+            throw EngineError.invalidInput("step probe requires positive steps and context within allocated buffers")
+        }
         let tok = tokens.contents().assumingMemoryBound(to: Int32.self)
         for i in 0..<maxLen { tok[i] = Int32(100 + i) }
         let st = state.contents().assumingMemoryBound(to: Int32.self)
@@ -580,6 +591,7 @@ public final class Engine {
         pass.end()
         cb.commit()
         cb.waitUntilCompleted()
+        if let error = cb.error { throw error }
         return (cb.gpuEndTime - cb.gpuStartTime) * 1000 / Double(steps)
     }
 

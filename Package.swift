@@ -1,5 +1,5 @@
 // swift-tools-version: 6.0
-// Cohere Transcribe 2.0 Nano on Metal: hand-written GPU kernels, no ML framework. See README.md.
+// Cohere Transcribe 2.0 Nano on Metal, with an optional Core ML encoder. See README.md.
 import PackageDescription
 
 let package = Package(

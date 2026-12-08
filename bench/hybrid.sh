@@ -32,3 +32,6 @@ for name in metal-before hybrid-ane metal-after; do
   memory_pressure -Q >> "$run/memory-pressure.txt"
 done
 "$py" "$here/score.py" "$refs" "$run/metal-before.jsonl" "$run/hybrid-ane.jsonl" "$run/metal-after.jsonl" | tee "$run/scores.txt"
+
+# Fail rather than publish a speed/WER comparison with missing or mismatched clips.
+"$py" "$here/compare_hybrid.py" "$refs" "$run" > "$run/analysis.json"

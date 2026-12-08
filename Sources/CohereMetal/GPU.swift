@@ -51,7 +51,7 @@ public final class GPU {
 }
 
 public enum EngineError: LocalizedError {
-    case noGPU, needsMacOS26, missingKernels, missingModel(String), badModel(String)
+    case noGPU, needsMacOS26, missingKernels, missingModel(String), badModel(String), invalidInput(String)
 
     public var errorDescription: String? {
         switch self {
@@ -60,6 +60,7 @@ public enum EngineError: LocalizedError {
         case .missingKernels: "Kernels.metal is missing from the bundle"
         case let .missingModel(path): "No exported model at \(path) (run tools/export.py)"
         case let .badModel(why): "Exported model is not usable: \(why)"
+        case let .invalidInput(why): "Invalid input: \(why)"
         }
     }
 }

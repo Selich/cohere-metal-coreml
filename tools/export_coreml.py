@@ -126,6 +126,11 @@ class Conformer(nn.Module):
         return (stable_rms(x, self.norm, self.eps, 1) * mask).squeeze(2).transpose(1, 2)
 
 
+def file_sha256(path: Path) -> str:
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--weights", type=Path, default=DIR)
@@ -135,22 +140,36 @@ def main() -> None:
     parser.add_argument(
         "--compile", action="store_true", help="also save reusable .mlmodelc bundles"
     )
+    parser.add_argument(
+        "--experimental",
+        action="store_true",
+        help="permit unqualified buckets or mixed precision",
+    )
     args = parser.parse_args()
-    if any(n <= 0 for n in args.buckets):
-        parser.error("buckets must be positive")
+    if any(not 1 <= n <= 448 for n in args.buckets):
+        parser.error("buckets must be in 1...448")
+    if not args.experimental and (
+        args.precision != "fp16" or not set(args.buckets) <= {64, 128}
+    ):
+        parser.error("unqualified buckets or precision require --experimental")
+    buckets = sorted(set(args.buckets))
+    for frames in buckets:
+        package = args.out / f"encoder-{frames}.mlpackage"
+        if package.exists() or package.with_suffix(".mlmodelc").exists():
+            parser.error(
+                f"{package} or compiled bundle already exists; choose a fresh output directory"
+            )
     import coremltools as ct
 
     torch.set_num_threads(4)
     w = Weights(args.weights)
     dim = w.config["encoder"]["dim"]
     args.out.mkdir(parents=True, exist_ok=True)
-    for frames in sorted(set(args.buckets)):
+    index_hash = file_sha256(args.weights / "index.json")
+    weights_hash = file_sha256(args.weights / "weights.bin")
+    for frames in buckets:
         package = args.out / f"encoder-{frames}.mlpackage"
         compiled = package.with_suffix(".mlmodelc")
-        if package.exists() or compiled.exists():
-            parser.error(
-                f"{package} or compiled bundle already exists; choose a fresh output directory"
-            )
         module = Conformer(w, frames).eval()
         torch.manual_seed(42)
         inputs = (torch.randn(1, frames, dim), torch.ones(1, 1, 1, frames))
@@ -175,9 +194,8 @@ def main() -> None:
             compute_precision=precision,
             skip_model_load=True,
         )
-        model.user_defined_metadata["weights_index_sha256"] = hashlib.sha256(
-            (args.weights / "index.json").read_bytes()
-        ).hexdigest()
+        model.user_defined_metadata["weights_index_sha256"] = index_hash
+        model.user_defined_metadata["weights_sha256"] = weights_hash
         model.user_defined_metadata["precision"] = args.precision
         model.user_defined_metadata["source_model"] = w.config["model"]
         model.user_defined_metadata["source_revision"] = w.config.get(

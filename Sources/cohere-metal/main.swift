@@ -3,7 +3,10 @@ import CohereMetal
 import Foundation
 
 let usage = """
-cohere-metal: Cohere Transcribe 2.0 Nano on Metal or hybrid Core ML + Metal.
+cohere-metal \(CohereMetalVersion.current): Cohere Transcribe 2.0 Nano on Metal or hybrid Core ML + Metal.
+
+  cohere-metal --version | --help
+  cohere-metal validate-model     checks exported model metadata, storage and vocabulary without GPU
 
   cohere-metal transcribe [--verbatim] [--timing] <audio>...
       Prints the transcript of each file (any format macOS can read: wav, m4a, mp3, flac, ...).
@@ -16,6 +19,7 @@ cohere-metal: Cohere Transcribe 2.0 Nano on Metal or hybrid Core ML + Metal.
 
 Developer probes: gemmbench, gemvbench, stepbench [cfg...], idlebench <audio> [gap s] [n] (see main.swift).
 Global options: --backend metal|hybrid (default metal), --coreml-units ane|gpu|all|cpu (default ane).
+--experimental-coreml permits unqualified encoder buckets/precision for diagnostics only.
 Set COHERE_COREML_DIR to the exported encoder packages (default <weights>/coreml).
 The model is read from ~/.cache/cohere-metal/nano, or $COHERE_METAL_DIR (make it with tools/export.py).
 """
@@ -35,27 +39,30 @@ func readAudio(_ path: String) throws -> [Float] {
     while true {
         let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: inCapacity)!
         var error: NSError?
+        var readError: Error?
         let status = converter.convert(to: out, error: &error) { _, outStatus in
-            if finished { outStatus.pointee = .endOfStream; return nil }
+            // AVAudioFile can throw when a compressed stream is read again at EOF.
+            // Treat a known end position as normal completion, not a read failure.
+            if finished || file.framePosition >= file.length {
+                finished = true; outStatus.pointee = .endOfStream; return nil
+            }
             do {
                 try file.read(into: input, frameCount: inCapacity)
             } catch {
+                if file.framePosition < file.length { readError = error }
                 finished = true; outStatus.pointee = .endOfStream; return nil
             }
             if input.frameLength == 0 { finished = true; outStatus.pointee = .endOfStream; return nil }
             outStatus.pointee = .haveData
             return input
         }
+        if let readError { throw readError }
         if let error { throw error }
+        guard status != .error else { throw EngineError.invalidInput("audio conversion failed for \(path)") }
         if out.frameLength > 0 { samples.append(contentsOf: UnsafeBufferPointer(start: out.floatChannelData![0], count: Int(out.frameLength))) }
-        if status == .endOfStream || status == .error { break }
+        if status == .endOfStream { break }
     }
     return samples
-}
-
-func option(_ name: String, in args: [String]) -> String? {
-    guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
-    return args[i + 1]
 }
 
 func chipName() -> String {
@@ -72,68 +79,126 @@ func fail(_ message: String) -> Never {
 }
 
 var args = Array(CommandLine.arguments.dropFirst())
+if args == ["--version"] || args == ["-V"] {
+    print("cohere-metal-coreml \(CohereMetalVersion.current)")
+    exit(0)
+}
+if args.isEmpty || args == ["--help"] || args == ["-h"] { print(usage); exit(0) }
+
 func takeOption(_ name: String, default fallback: String) -> String {
-    guard let i = args.firstIndex(of: name) else { return fallback }
-    guard i + 1 < args.count else { fail("missing value for \(name)") }
+    let indices = args.indices.filter { args[$0] == name }
+    guard !indices.isEmpty else { return fallback }
+    guard indices.count == 1, let i = indices.first else { fail("duplicate option \(name)") }
+    guard i + 1 < args.count, !args[i + 1].hasPrefix("--") else { fail("missing value for \(name)") }
     let value = args[i + 1]
     args.removeSubrange(i...i + 1)
     return value
 }
+func takeFlag(_ name: String) -> Bool {
+    let count = args.filter { $0 == name }.count
+    guard count <= 1 else { fail("duplicate flag \(name)") }
+    args.removeAll { $0 == name }
+    return count == 1
+}
+func positiveCount(_ value: String, label: String) -> Int {
+    guard let n = Int(value), n > 0 else { fail("\(label) must be a positive integer") }
+    return n
+}
+func nonnegativeSeconds(_ value: String, label: String) -> Double {
+    guard let n = Double(value), n.isFinite, n >= 0 else { fail("\(label) must be finite and nonnegative") }
+    return n
+}
+func roles(_ value: String) -> Set<Engine.Role> {
+    if value == "all" { return Set(Engine.Role.allCases) }
+    if value == "none" { return [] }
+    let names = value.split(separator: ",", omittingEmptySubsequences: false)
+    let roles = names.compactMap { Engine.Role(rawValue: String($0)) }
+    guard !names.isEmpty, roles.count == names.count, Set(roles).count == roles.count else {
+        fail("invalid or duplicate decoder role in \(value)")
+    }
+    return Set(roles)
+}
 guard let backend = Engine.EncoderBackend(rawValue: takeOption("--backend", default: "metal")) else { fail("invalid backend") }
 guard let units = Engine.CoreMLUnits(rawValue: takeOption("--coreml-units", default: "ane")) else { fail("invalid Core ML compute units") }
-let coreMLDir = ProcessInfo.processInfo.environment["COHERE_COREML_DIR"].map { URL(fileURLWithPath: $0) }
-let mode: Engine.Mode = args.contains("--verbatim") ? .verbatim : .clean
-// COHERE_METAL_INT4: decoder roles kept at 4 bits ("all", the default; "none" for an all-int8 decoder; or a comma list
-// of Engine.Role names). The encoder always runs in fp16.
-let int4: Set<Engine.Role> = {
-    let v = ProcessInfo.processInfo.environment["COHERE_METAL_INT4"] ?? "all"
-    if v == "all" { return Set(Engine.Role.allCases) }
-    return Set(v.split(separator: ",").compactMap { Engine.Role(rawValue: String($0)) })
-}()
+let experimental = takeFlag("--experimental-coreml")
+if experimental && backend != .hybrid { fail("--experimental-coreml requires --backend hybrid") }
+let coreMLDir = ProcessInfo.processInfo.environment["COHERE_COREML_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+let mode: Engine.Mode = takeFlag("--verbatim") ? .verbatim : .clean
+let showTiming = takeFlag("--timing")
+if showTiming && args.first != "transcribe" { fail("--timing is only supported by transcribe") }
+let int4 = roles(ProcessInfo.processInfo.environment["COHERE_METAL_INT4"] ?? "all")
+func makeEngine() throws -> Engine {
+    try Engine(int4: int4, backend: backend, coreMLDirectory: coreMLDir, coreMLUnits: units, allowExperimentalCoreML: experimental)
+}
 
 do {
     switch args.first {
+    case "validate-model":
+        guard args.count == 1, backend == .metal else { fail(usage) }
+        try Model.validateExport()
+        print("Model export structure and tokenizer OK (no numerical or Core ML validation)")
+
     case "transcribe":
-        let files = args.dropFirst().filter { !$0.hasPrefix("--") }
-        if files.isEmpty { fail(usage) }
-        let engine = try Engine(int4: int4, backend: backend, coreMLDirectory: coreMLDir, coreMLUnits: units)
+        let files = args.dropFirst()
+        guard !files.isEmpty, files.allSatisfy({ !$0.hasPrefix("--") }) else { fail(usage) }
+        let engine = try makeEngine()
         for path in files {
             let audio = try readAudio(path)
             let (text, t) = try engine.transcribe(audio, mode: mode)
             print(files.count > 1 ? "\(path): \(text)" : text)
-            if args.contains("--timing") {
+            if showTiming {
                 fail0(String(format: "  %.1f s of audio in %.1f ms (encoder %.1f, decoder %.1f; %d tokens, Core ML %.1f ms, hybrid/Metal chunks %d/%d)",
                              Double(audio.count) / 16000, t.total * 1000, t.encoder * 1000, t.decoder * 1000, t.tokens, t.coreMLSeconds * 1000, t.coreMLChunks, t.metalChunks))
             }
         }
 
     case "bench":
-        guard args.count > 1 else { fail(usage) }
-        let engine = try Engine(int4: int4, backend: backend, coreMLDirectory: coreMLDir, coreMLUnits: units)
+        guard (2...3).contains(args.count), !args[1].hasPrefix("--") else { fail(usage) }
+        let n = args.count == 3 ? positiveCount(args[2], label: "benchmark count") : 20
         let audio = try readAudio(args[1])
-        let n = args.count > 2 ? Int(args[2]) ?? 20 : 20
-        _ = try engine.transcribe(audio)
-        var totals: [Double] = []
+        let engine = try makeEngine()
+        _ = try engine.transcribe(audio, mode: mode)
+        var totals: [Double] = [], encoders: [Double] = [], decoders: [Double] = [], coreMLTimes: [Double] = []
         var last = Engine.Timing()
         for _ in 0..<n {
-            let (_, t) = try engine.transcribe(audio)
-            totals.append(t.total)
+            let start = DispatchTime.now().uptimeNanoseconds
+            let (_, t) = try engine.transcribe(audio, mode: mode)
+            totals.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6)
+            encoders.append(t.encoder * 1000); decoders.append(t.decoder * 1000); coreMLTimes.append(t.coreMLSeconds * 1000)
             last = t
         }
-        totals.sort()
-        print(String(format: "%.1f s of audio: p50 %.2f ms, min %.2f ms (encoder %.2f, decoder %.2f; %d tokens, %d steps; Core ML %.2f ms; hybrid/Metal chunks %d/%d)",
-                     Double(audio.count) / 16000, totals[n / 2] * 1000, totals[0] * 1000, last.encoder * 1000,
-                     last.decoder * 1000, last.tokens, last.steps, last.coreMLSeconds * 1000, last.coreMLChunks, last.metalChunks))
+        func median(_ values: [Double]) -> Double {
+            let sorted = values.sorted(), mid = values.count / 2
+            return values.count.isMultiple(of: 2) ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
+        }
+        print(String(format: "%.1f s audio, %d warm runs: p50 %.2f ms, min %.2f ms (encoder median %.2f, decoder median %.2f; Core ML median %.2f ms; %d tokens, hybrid/Metal chunks %d/%d)",
+                     Double(audio.count) / 16000, n, median(totals), totals.min()!, median(encoders), median(decoders),
+                     median(coreMLTimes), last.tokens, last.coreMLChunks, last.metalChunks))
 
     case "eval":
-        guard let manifest = option("--manifest", in: args), let outPath = option("--out", in: args) else { fail(usage) }
+        let manifest = takeOption("--manifest", default: ""), outPath = takeOption("--out", default: "")
+        guard !manifest.isEmpty, !outPath.isEmpty, args.count == 1 else { fail(usage) }
+        let metaPath = outPath + ".meta.json"
+        guard !FileManager.default.fileExists(atPath: outPath), !FileManager.default.fileExists(atPath: metaPath) else {
+            fail("refusing to overwrite evaluation output or metadata: \(outPath)")
+        }
+        var ids = Set<String>()
+        let clips: [[String: Any]] = try String(contentsOfFile: manifest, encoding: .utf8).split(separator: "\n").map {
+            guard let row = try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any],
+                  let id = row["id"] as? String, !id.isEmpty, ids.insert(id).inserted,
+                  let wav = row["wav"] as? String, !wav.isEmpty else {
+                throw EngineError.invalidInput("manifest needs unique nonempty id and wav fields")
+            }
+            if let duration = row["dur"], (duration as? Double).map({ !$0.isFinite || $0 < 0 }) ?? true {
+                throw EngineError.invalidInput("manifest duration must be nonnegative and finite")
+            }
+            return row
+        }
+        guard !clips.isEmpty else { fail("empty evaluation manifest") }
         let t0 = Date()
-        let engine = try Engine(int4: int4, backend: backend, coreMLDirectory: coreMLDir, coreMLUnits: units)
+        let engine = try makeEngine()
         let loadS = Date().timeIntervalSince(t0)
         print(String(format: "model loaded in %.2f s", loadS))
-        let clips = try String(contentsOfFile: manifest, encoding: .utf8).split(separator: "\n").compactMap {
-            try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
-        }
         // Warm up the shortest and longest clip (both Core ML buckets in the pilot).
         let byDuration = clips.sorted { ($0["dur"] as? Double ?? 0) < ($1["dur"] as? Double ?? 0) }
         if let shortest = byDuration.first, let wav = shortest["wav"] as? String {
@@ -142,8 +207,10 @@ do {
         if let longest = byDuration.last, let wav = longest["wav"] as? String, wav != byDuration.first?["wav"] as? String {
             _ = try engine.transcribe(try readAudio(wav), mode: mode)
         }
-        FileManager.default.createFile(atPath: outPath, contents: nil)
-        let out = try FileHandle(forWritingTo: URL(fileURLWithPath: outPath))
+        let outputURL = URL(fileURLWithPath: outPath)
+        try Data().write(to: outputURL, options: .withoutOverwriting)
+        let out = try FileHandle(forWritingTo: outputURL)
+        defer { try? out.close() }
         var failed = 0
         var audioS = 0.0, procS = 0.0
         for (n, clip) in clips.enumerated() {
@@ -168,31 +235,32 @@ do {
                 failed += 1
                 row["error"] = String(describing: error)
             }
-            out.write(try JSONSerialization.data(withJSONObject: row))
-            out.write("\n".data(using: .utf8)!)
+            try out.write(contentsOf: JSONSerialization.data(withJSONObject: row))
+            try out.write(contentsOf: Data([0x0A]))
             if (n + 1) % 100 == 0 || n + 1 == clips.count { print("\(n + 1)/\(clips.count) done") }
         }
         try out.close()
         let meta: [String: Any] = [
-            "engine": "cohere-metal", "backend": backend.rawValue, "coreml_units": units.rawValue, "model": engine.model.config.model, "mode": mode.rawValue,
+            "engine": "cohere-metal", "version": CohereMetalVersion.current, "backend": backend.rawValue, "coreml_units": units.rawValue, "model": engine.model.config.model, "mode": mode.rawValue,
             "int4": int4.count == Engine.Role.allCases.count ? "all" : int4.map(\.rawValue).sorted().joined(separator: ","),
             "load_s": loadS, "clips": clips.count, "failed": failed, "audio_s": audioS, "proc_s": procS,
             "chip": chipName(), "macos": ProcessInfo.processInfo.operatingSystemVersionString,
             "timing": "wall clock around Engine.transcribe on 16 kHz samples in memory (features + Metal/Core ML encoder + Metal decoder + detokenize)",
         ]
-        try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: outPath + ".meta.json"))
+        try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: metaPath), options: .withoutOverwriting)
         print(String(format: "%.0f s of audio in %.1f s: %.0fx real time", audioS, procS, audioS / max(procS, 1e-9)))
+        if failed > 0 { fail("\(failed) evaluation clips failed; partial results retained at \(outPath)") }
 
     case "profile":
         guard backend == .metal else { fail("GPU kernel profile only supports --backend metal") }
-        guard args.count > 1 else { fail(usage) }
-        let engine = try Engine(int4: int4, backend: backend, coreMLDirectory: coreMLDir, coreMLUnits: units)
+        guard args.count == 2 else { fail(usage) }
+        let engine = try makeEngine()
         let audio = try readAudio(args[1])
-        _ = try engine.transcribe(audio)
-        _ = try engine.transcribe(audio)
+        _ = try engine.transcribe(audio, mode: mode)
+        _ = try engine.transcribe(audio, mode: mode)
         guard let profiler = Profiler(device: engine.device) else { fail("no GPU timestamps on this device") }
         engine.profiler = profiler
-        let (_, t) = try engine.transcribe(audio)
+        let (_, t) = try engine.transcribe(audio, mode: mode)
         let rows = profiler.report()
         let total = rows.reduce(0) { $0 + $1.1 }
         print(String(format: "%.1f s audio, %d tokens: GPU busy %.2f ms (profiled run, wall %.2f ms)", Double(audio.count) / 16000, t.tokens,
@@ -202,6 +270,7 @@ do {
         }
 
     case "gemmbench":
+        guard args.count == 1, backend == .metal else { fail(usage) }
         // Checks and times the sequence matrix multiply (encoder) for each tile and shape.
         let gpu = try GPU()
         for M in [65, 138, 397] {
@@ -211,6 +280,7 @@ do {
         }
 
     case "gemvbench":
+        guard args.count == 1, backend == .metal else { fail(usage) }
         // Times the int8 matrix-vector kernel (decoder) for each rows-per-simdgroup.
         let gpu = try GPU()
         for (N, K, paired) in [(1024, 1024, false), (2048, 1024, false), (3072, 1024, true), (1024, 3072, false), (16384, 1024, false), (32768, 1024, false), (98304, 1024, false)] {
@@ -218,17 +288,20 @@ do {
         }
 
     case "stepbench":
+        guard backend == .metal else { fail("stepbench only supports Metal") }
         // stepbench [config...]: GPU time per decoder step. Each config is "<int4 roles, all or none>/<role=rows,...>";
         // rounds are interleaved and the best kept.
         let configs = args.count > 1 ? Array(args.dropFirst()) : ["none/", "all/"]
         let engines = try configs.map { c -> Engine in
             let parts = c.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-            let four: Set<Engine.Role> = parts[0] == "all" ? Set(Engine.Role.allCases)
-                : Set(parts[0].split(separator: ",").compactMap { Engine.Role(rawValue: String($0)) })
+            guard (1...2).contains(parts.count), !parts[0].isEmpty else { fail("invalid stepbench configuration") }
+            let four = roles(parts[0])
             var rows: [Engine.Role: Int] = [:]
             for kv in (parts.count > 1 ? parts[1] : "").split(separator: ",") {
                 let p = kv.split(separator: "=")
-                if p.count == 2, let r = Engine.Role(rawValue: String(p[0])), let n = Int(p[1]) { rows[r] = n }
+                guard p.count == 2, let r = Engine.Role(rawValue: String(p[0])), let n = Int(p[1]),
+                      [1, 2, 4, 8].contains(n), rows[r] == nil else { fail("invalid stepbench row option \(kv)") }
+                rows[r] = n
             }
             return try Engine(int4: four, rows: rows)
         }
@@ -244,16 +317,14 @@ do {
         }
 
     case "idlebench":
-        // idlebench <audio> [gap s] [n]: one run after each idle gap. The GPU lowers its clocks after a few idle seconds,
-        // so the first run after a pause is slower. COHERE_HEARTBEAT=<ms> transcribes 1 s of silence that often during
-        // the gap, which keeps the clocks up (see README, "Latency after idle").
-        guard args.count > 1 else { fail(usage) }
-        let engine = try Engine(int4: int4, backend: backend, coreMLDirectory: coreMLDir, coreMLUnits: units)
+        // First run after each idle gap, with optional COHERE_HEARTBEAT milliseconds of silence refreshes.
+        guard (2...4).contains(args.count), !args[1].hasPrefix("--") else { fail(usage) }
+        let gap = args.count > 2 ? nonnegativeSeconds(args[2], label: "idle gap") : 5
+        let n = args.count > 3 ? positiveCount(args[3], label: "idle benchmark count") : 6
+        let beat = nonnegativeSeconds(ProcessInfo.processInfo.environment["COHERE_HEARTBEAT"] ?? "0", label: "heartbeat milliseconds") / 1000
         let audio = try readAudio(args[1])
-        let gap = args.count > 2 ? Double(args[2]) ?? 5 : 5
-        let n = args.count > 3 ? Int(args[3]) ?? 6 : 6
-        _ = try engine.transcribe(audio)
-        let beat = Double(ProcessInfo.processInfo.environment["COHERE_HEARTBEAT"] ?? "0")! / 1000
+        let engine = try makeEngine()
+        _ = try engine.transcribe(audio, mode: mode)
         let silence = [Float](repeating: 0, count: 16000)
         for _ in 0..<n {
             if beat > 0 {
@@ -266,14 +337,14 @@ do {
                 Thread.sleep(forTimeInterval: gap)
             }
             let start = DispatchTime.now().uptimeNanoseconds
-            let (_, t) = try engine.transcribe(audio)
+            let (_, t) = try engine.transcribe(audio, mode: mode)
             let wall = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
             print(String(format: "after %.1f s idle: wall %.1f ms (encoder %.1f, decoder %.1f)", gap, wall * 1000,
                          t.encoder * 1000, t.decoder * 1000))
         }
 
     default:
-        print(usage)
+        fail(usage)
     }
 } catch {
     fail("error: \(error.localizedDescription)")
