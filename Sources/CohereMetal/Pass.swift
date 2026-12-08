@@ -5,24 +5,36 @@ import Metal
 /// logical operation gets its own compute pass with GPU timestamps at its start and end, labelled by category.
 final class Pass {
     let cb: MTLCommandBuffer
-    private(set) var encoder: MTLComputeCommandEncoder
+    private var encoder: MTLComputeCommandEncoder?
     private let profiler: Profiler?
 
-    init(_ cb: MTLCommandBuffer, profiler: Profiler? = nil) {
+    init(_ cb: MTLCommandBuffer, profiler: Profiler? = nil) throws {
         self.cb = cb
         self.profiler = profiler
-        encoder = cb.makeComputeCommandEncoder()!
+        guard let encoder = cb.makeComputeCommandEncoder() else {
+            throw EngineError.resourceFailure("could not create Metal compute encoder")
+        }
+        self.encoder = encoder
     }
 
     /// The encoder to use for the next operation, of the given category.
-    func begin(_ category: String) -> MTLComputeCommandEncoder {
-        guard let profiler, let (descriptor, ok) = profiler.passDescriptor(category), ok else { return encoder }
-        encoder.endEncoding()
-        encoder = cb.makeComputeCommandEncoder(descriptor: descriptor)!
-        return encoder
+    func begin(_ category: String) throws -> MTLComputeCommandEncoder {
+        guard let active = encoder else { throw EngineError.resourceFailure("compute pass already ended") }
+        guard let profiler, let (descriptor, ok) = profiler.passDescriptor(category), ok else { return active }
+        end()
+        guard let next = cb.makeComputeCommandEncoder(descriptor: descriptor) else {
+            throw EngineError.resourceFailure("could not create profiled Metal compute encoder: \(category)")
+        }
+        encoder = next
+        return next
     }
 
-    func end() { encoder.endEncoding() }
+    func end() {
+        encoder?.endEncoding()
+        encoder = nil
+    }
+
+    deinit { end() }
 }
 
 /// GPU time per category, from stage-boundary timestamps (several sample buffers: each holds at most 4096 samples).
@@ -68,6 +80,7 @@ public final class Profiler {
             guard let data = try? b.resolveCounterRange(0..<n * 2) else { return [] }
             stamps += data.withUnsafeBytes { Array($0.bindMemory(to: UInt64.self)) }
         }
+        guard stamps.count >= labels.count * 2 else { return [] }
         var totals: [String: (Double, Int)] = [:]
         for (i, label) in labels.enumerated() {
             let a = stamps[2 * i], b = stamps[2 * i + 1]

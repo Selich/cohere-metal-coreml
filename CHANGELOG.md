@@ -2,6 +2,19 @@
 
 All notable changes to this independent fork are documented here. The engine command and MIT/Apache model-license distinction remain unchanged. Version numbers use semantic versioning for this early-stage project.
 
+## 0.2.1 — 2026-12-08
+
+### Fixed and improved
+
+- Standard Swift release optimization: remove the inherited `-Ounchecked` unsafe compiler flag so external versioned SwiftPM consumers can import `CohereMetal`.
+- Metal buffer and encoder creation now returns typed resource errors rather than crashing on nil; early decoder errors drain already-submitted GPU commands before buffers can be reused. Diagnostic probes also check command-buffer errors.
+- Added an independent Swift integration example and explicit upstream-versus-fork architecture/reasoning in the README. Preserved original license and attribution.
+
+### Validation
+
+- All 12 contract tests pass. 160-clip old/new/old regression: exact transcript and routing parity for both backends; 1.67% WER in all six runs, 93.24× Metal and 122.46× hybrid. This is a release regression check, not a new full-set benchmark.
+- An independent versioned SwiftPM consumer rejected v0.2.0 because of unsafe flags; v0.2.1 built and transcribed actual audio through the library. See [release validation](bench/release-validation-0.2.1.md).
+
 ## 0.2.0 — 2026-12-08
 
 ### Added

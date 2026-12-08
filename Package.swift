@@ -12,9 +12,7 @@ let package = Package(
     targets: [
         .target(
             name: "CohereMetal",
-            resources: [.copy("Kernels.metal")],
-            // Bounds checks off in the hot loops that fill GPU buffers; the kernels themselves are compiled at runtime.
-            swiftSettings: [.unsafeFlags(["-Ounchecked"])]
+            resources: [.copy("Kernels.metal")]
         ),
         .executableTarget(name: "cohere-metal", dependencies: ["CohereMetal"]),
     ],

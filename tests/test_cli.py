@@ -29,7 +29,7 @@ class CLITests(unittest.TestCase):
     def test_version_and_help(self) -> None:
         result = self.run_cli("--version")
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.strip(), "cohere-metal-coreml 0.2.0")
+        self.assertEqual(result.stdout.strip(), "cohere-metal-coreml 0.2.1")
         self.assertEqual(self.run_cli("--help").returncode, 0)
 
     def test_invalid_options_fail_before_model_load(self) -> None:

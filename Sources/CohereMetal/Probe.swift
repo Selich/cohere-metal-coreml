@@ -17,11 +17,11 @@ public enum GemmProbe {
         for i in x.indices { x[i] = Float.random(in: -1...1, using: &rng) }
         for i in w.indices { w[i] = Float.random(in: -0.05...0.05, using: &rng) }
         let xh = x.map { Float16($0) }, wh = w.map { Float16($0) }
-        let bx = gpu.device.makeBuffer(bytes: xh, length: xh.count * 2, options: .storageModeShared)!
+        let bx = try GPU.copyBuffer(device: gpu.device, values: xh)
         let copies = max(2, 160_000_000 / (wh.count * 2))
-        let pool = (0..<copies).map { _ in gpu.device.makeBuffer(bytes: wh, length: wh.count * 2, options: .storageModeShared)! }
-        let bb = gpu.buffer(bytes: rows * 4)
-        let by = gpu.buffer(bytes: M * N * 4)
+        let pool = try (0..<copies).map { _ in try GPU.copyBuffer(device: gpu.device, values: wh) }
+        let bb = try gpu.buffer(bytes: rows * 4)
+        let by = try gpu.buffer(bytes: M * N * 4)
         var params = (Int32(M), Int32(N), Int32(K), Float(1))
         let xr = xh.map { Float($0) }, wr = wh.map { Float($0) }
         var ref = [Float](repeating: 0, count: M * N)
@@ -44,10 +44,11 @@ public enum GemmProbe {
                                          threadsPerThreadgroup: MTLSize(width: 32 * g, height: 1, depth: 1))
             }
             if epi == 5 {
-                let cb = gpu.queue.makeCommandBuffer()!
-                let e = cb.makeComputeCommandEncoder()!
+                let cb = try gpu.commandBuffer()
+                guard let e = cb.makeComputeCommandEncoder() else { throw EngineError.resourceFailure("could not create probe encoder") }
                 encode(e, pool[0])
                 e.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+                if let error = cb.error { throw error }
                 let got = UnsafeBufferPointer(start: by.contents().assumingMemoryBound(to: Float.self), count: M * N)
                 var maxErr: Float = 0
                 for i in 0..<(M * N) { maxErr = max(maxErr, abs(got[i] - ref[i])) }
@@ -55,10 +56,11 @@ public enum GemmProbe {
             }
             var best = Double.infinity
             for _ in 0..<3 {
-                let cb = gpu.queue.makeCommandBuffer()!
-                let e = cb.makeComputeCommandEncoder()!
+                let cb = try gpu.commandBuffer()
+                guard let e = cb.makeComputeCommandEncoder() else { throw EngineError.resourceFailure("could not create probe encoder") }
                 for i in 0..<iterations { encode(e, pool[i % copies]) }
                 e.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+                if let error = cb.error { throw error }
                 best = min(best, (cb.gpuEndTime - cb.gpuStartTime) / Double(iterations))
             }
             results.append(("\(tm)x\(tn)/\(g)", best * 1e6))
@@ -74,10 +76,10 @@ public enum GemmProbe {
 public enum GemvProbe {
     public static func run(gpu: GPU, N: Int, K: Int, paired: Bool, iterations: Int = 200) throws {
         let rows = paired ? 2 * N : N
-        let bw = gpu.buffer(bytes: rows * K)
+        let bw = try gpu.buffer(bytes: rows * K)
         let p8 = bw.contents().assumingMemoryBound(to: Int8.self)
         for i in 0..<rows * K { p8[i] = Int8.random(in: -100...100) }
-        let bs = gpu.buffer(bytes: rows * 4), bx = gpu.buffer(bytes: K * 2), by = gpu.buffer(bytes: N * 4), st = gpu.buffer(bytes: 32)
+        let bs = try gpu.buffer(bytes: rows * 4), bx = try gpu.buffer(bytes: K * 2), by = try gpu.buffer(bytes: N * 4), st = try gpu.buffer(bytes: 32)
         var line = "  \(N)x\(K)\(paired ? " paired" : "")  (\(rows * K / 1024) KiB):"
         for r in [1, 2, 4, 8] {
             for threads in [64, 128, 256] {
@@ -94,10 +96,11 @@ public enum GemvProbe {
                 }
                 var best = Double.infinity
                 for _ in 0..<3 {
-                    let cb = gpu.queue.makeCommandBuffer()!
-                    let e = cb.makeComputeCommandEncoder()!
+                    let cb = try gpu.commandBuffer()
+                    guard let e = cb.makeComputeCommandEncoder() else { throw EngineError.resourceFailure("could not create probe encoder") }
                     for _ in 0..<iterations { encode(e) }
                     e.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+                    if let error = cb.error { throw error }
                     best = min(best, (cb.gpuEndTime - cb.gpuStartTime) / Double(iterations))
                 }
                 line += String(format: " r%d/%d %.1fµs", r, threads, best * 1e6)

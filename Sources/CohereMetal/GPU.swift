@@ -45,13 +45,36 @@ public final class GPU {
         return state
     }
 
-    func buffer(bytes count: Int) -> MTLBuffer {
-        device.makeBuffer(length: max(count, 16), options: .storageModeShared)!
+    static func allocateBuffer(device: MTLDevice, bytes count: Int) throws -> MTLBuffer {
+        guard count > 0, count <= device.maxBufferLength,
+              let buffer = device.makeBuffer(length: max(count, 16), options: .storageModeShared) else {
+            throw EngineError.resourceFailure("could not allocate Metal buffer of \(count) bytes")
+        }
+        return buffer
+    }
+
+    static func copyBuffer<T>(device: MTLDevice, values: [T]) throws -> MTLBuffer {
+        try values.withUnsafeBytes { bytes in
+            guard let address = bytes.baseAddress, bytes.count > 0, bytes.count <= device.maxBufferLength,
+                  let buffer = device.makeBuffer(bytes: address, length: bytes.count, options: .storageModeShared) else {
+                throw EngineError.resourceFailure("could not allocate and copy Metal buffer of \(bytes.count) bytes")
+            }
+            return buffer
+        }
+    }
+
+    func buffer(bytes count: Int) throws -> MTLBuffer {
+        try Self.allocateBuffer(device: device, bytes: count)
+    }
+
+    func commandBuffer() throws -> MTLCommandBuffer {
+        guard let buffer = queue.makeCommandBuffer() else { throw EngineError.resourceFailure("could not create Metal command buffer") }
+        return buffer
     }
 }
 
 public enum EngineError: LocalizedError {
-    case noGPU, needsMacOS26, missingKernels, missingModel(String), badModel(String), invalidInput(String)
+    case noGPU, needsMacOS26, missingKernels, missingModel(String), badModel(String), invalidInput(String), resourceFailure(String)
 
     public var errorDescription: String? {
         switch self {
@@ -61,6 +84,7 @@ public enum EngineError: LocalizedError {
         case let .missingModel(path): "No exported model at \(path) (run tools/export.py)"
         case let .badModel(why): "Exported model is not usable: \(why)"
         case let .invalidInput(why): "Invalid input: \(why)"
+        case let .resourceFailure(why): "Metal resource failure: \(why)"
         }
     }
 }

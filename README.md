@@ -1,18 +1,58 @@
-# cohere-metal-coreml
+# Cohere Metal + Core ML — Neural Engine Fork
 
-**Hybrid Neural Engine + Metal transcription for Apple Silicon.**
+**An Apple Silicon modification of cohere-metal, with an optional ANE encoder and the original INT4 Metal decoder.**
 
-**Version:** `0.2.0` · **License:** MIT (source) / Apache-2.0 (model) · **Platform:** Apple Silicon, macOS 26+
+**Version:** `0.2.1` · **License:** MIT (source) / Apache-2.0 (model) · **Platform:** Apple Silicon, macOS 26+
 
 [Quick start](#quick-start) · [Benchmarks](#m1-pro-core-ml--metal-vs-metal) · [Changelog](CHANGELOG.md) · [Model notice](MODEL_NOTICE.md) · [Launch & contribution guide](docs/launch.md)
 
-An independent MIT-licensed fork of [Bradley Farquharson's cohere-metal](https://github.com/BradleyFarquharson/cohere-metal), running [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) locally. It preserves the original highly optimized INT4 Metal decoder and adds an optional Core ML Conformer encoder for the Apple Neural Engine (ANE). No Python, PyTorch or MLX is needed at inference time; Core ML is an Apple system framework used by the hybrid backend.
+**This repository is a modification, not the original implementation.** It is an independent MIT-licensed fork of [Bradley Farquharson's cohere-metal](https://github.com/BradleyFarquharson/cohere-metal) (upstream base commit `4b6b50d`). Credit for the original Swift/Metal engine, its hand-written kernels, decoder optimization, weight export and upstream M5 Pro results belongs to Bradley. The model itself, [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano), was developed by Cohere and Cohere Labs. This fork adds the Core ML encoder, integration safeguards, evaluation and documentation described below. No Python, PyTorch or MLX is needed at inference time; Core ML is an Apple system framework used by the hybrid backend.
 
 On an M1 Pro, the hybrid backend reached **113× real time** across all 2,620 LibriSpeech test-clean clips, vs **103× / 88×** for bracketed Metal controls, with **1.78% / 1.77%** WER. On a matched 160-clip pilot covered entirely by Core ML, it reached **122× vs 93×** at identical 1.67% WER. The original upstream Metal result (397×) was measured on a different chip (M5 Pro), not directly comparable.
 
 The project is not affiliated with Cohere or Apple. Cohere Labs released the separate model under Apache 2.0. See [model notices](MODEL_NOTICE.md).
 
-## What's new in 0.2.0
+## What we changed from upstream — and why
+
+The original project uses hand-written Metal kernels for the entire speech model. Our hypothesis was that, particularly on older Apple Silicon such as the M1 Pro, the separate Apple Neural Engine could be a useful accelerator for whole-sequence encoder computation, while the original GPU decoder was already very well optimized. Replacing the entire engine with Core ML would sacrifice that decoder and introduce framework calls or synchronization on each generated token. Instead, we offload a single contiguous encoder stage and retain the original Metal path around it.
+
+| Component | Original cohere-metal | This modification | Reason |
+|---|---|---|---|
+| Audio frontend | Metal mel spectrogram and subsampling | **Unchanged Metal path** | Preserve the existing feature extraction and sample handling. |
+| Conformer encoder | FP16 Metal matrix operations | **Optional 24-block Core ML encoder**, CPU + ANE configuration | Explore a different accelerator for sequence-parallel computation on M1 Pro. |
+| Variable-length input | Dynamic Metal frames | Masked FP16 64/128-frame Core ML buckets; Metal fallback | Keep shapes amenable to compilation and preserve correct padding/attention/convolution behavior; avoid using unqualified longer models. |
+| Decoder and cross-attention KV | INT4 Metal decoder and GPU token selection | **Unchanged kernels and quantization** | Avoid a Core ML prediction for every token, preserve the optimized memory-bandwidth path. |
+| Model export and validation | Folded Metal weights and FP32 reference | Added Core ML exporter, shape/weight fingerprints, parity and placement checks | Ensure both backends consume matching weights and measure actual numerical/device behavior. |
+| User interface and evaluation | Metal command-line tools and upstream benchmarks | Backend/compute-unit selection, new version and structural validator, matched M1 Pro benchmarks, contract tests | Make the extension selectable and independently reproducible without changing the Metal default. |
+
+```text
+16 kHz mono audio
+        |
+        v
+  Metal mel + subsampler                 (upstream)
+        |
+        v
+  Core ML Conformer encoder / ANE        (this fork)
+        |  or Metal encoder fallback
+        v
+  Metal cross-attention + INT4 decoder   (upstream)
+        |
+        v
+  Transcription
+```
+
+**Why not always use Core ML?** There is a real one-time load/specialization cost and a handoff at the encoder boundary. The rejected 256-frame experiments show that numerical precision and device placement matter, rather than simply moving a model to Core ML. The M1 Pro matched measurements below justify the 64/128-frame option on this machine; they do not establish a benefit on M5 Pro or a guaranteed tail-latency improvement. Metal remains the default.
+
+## What's new in 0.2.1
+
+- Compatible with versioned SwiftPM dependencies: standard Swift release optimization replaces the inherited unsafe `-Ounchecked` setting. The model, kernel code and quantization are unchanged.
+- Metal buffer, command-buffer and compute-encoder allocation failures now throw an actionable error rather than force-unwrapping; submitted GPU work is drained on early decoding errors.
+- A [minimal independent Swift consumer](examples/SwiftConsumer/) shows library integration and real local speech inference. A versioned external SwiftPM build rejected v0.2.0 for unsafe flags, but v0.2.1 compiled and transcribed actual speech successfully. See [release validation](bench/release-validation-0.2.1.md) for the versioned-dependency check.
+- Clear upstream attribution, architecture rationale and the original-versus-fork comparison above.
+
+The new 160-clip old/new/old regression test preserved exact transcript and routing parity for both backends. Metal: **93.24×** (prior controls 92.77× / 93.34×); hybrid: **122.46×** (prior controls 122.34× / 123.52×). Every run scored 1.67% WER. Differences are within ordinary run-to-run variation; the safer build and resource handling did not demonstrate a meaningful performance regression. [Raw results](bench/results/release-0.2.1/).
+
+## What changed in 0.2.0
 
 - Structural model validation before Metal buffer mapping, including the Nano tensor shapes, dtypes, byte ranges, config, prompts and tokenizer. Run `cohere-metal validate-model` without creating a GPU device.
 - Verified Core ML interfaces and index fingerprints; new exports also fingerprint the actual weight bytes. Previously validated index-only packages remain compatible.
@@ -172,7 +212,7 @@ These contract tests require no model download or accelerator. Run with `.venv/b
 
 ```swift
 // Package.swift
-.package(url: "https://github.com/Selich/cohere-metal-coreml", branch: "main")
+.package(url: "https://github.com/Selich/cohere-metal-coreml", from: "0.2.1")
 // target dependency: .product(name: "CohereMetal", package: "cohere-metal-coreml")
 
 import CohereMetal
@@ -183,7 +223,7 @@ let (text, timing) = try engine.transcribe(samples)         // 16 kHz mono Float
 let (raw, _) = try engine.transcribe(samples, mode: .verbatim)
 ```
 
-An `Engine` handles one transcription at a time. Make one when your app starts and keep it.
+An `Engine` handles one transcription at a time. Make one when your app starts and keep it. Use [the runnable SwiftPM consumer example](examples/SwiftConsumer/) for a complete 16 kHz mono audio example. The versioned dependency snippet requires the corresponding tag to be published on GitHub.
 
 ## How the original Metal backend gets its speed
 
