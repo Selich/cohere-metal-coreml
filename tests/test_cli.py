@@ -41,6 +41,8 @@ class CLITests(unittest.TestCase):
             ("transcribe", "--backend", "--timing"),
             ("transcribe", "--experimental-coreml", "missing.wav"),
             ("transcribe", "--unknown", "missing.wav"),
+            ("transcribe", "--decoder-prenorm", "--decoder-prenorm", "missing.wav"),
+            ("validate-model", "--decoder-prenorm"),
             ("unknown-command",),
         ]:
             with self.subTest(args=args):
@@ -67,6 +69,17 @@ class CLITests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("overwrite", result.stderr)
             self.assertEqual(output.read_text(), "existing-result")
+            bool_manifest = Path(directory) / "bool-dur.jsonl"
+            bool_out = Path(directory) / "bool-out.jsonl"
+            bool_manifest.write_text(
+                json.dumps({"id": "a", "wav": "missing.wav", "dur": True}) + "\n"
+            )
+            result = self.run_cli(
+                "eval", "--manifest", str(bool_manifest), "--out", str(bool_out)
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("duration", result.stderr)
+            self.assertFalse(bool_out.exists())
 
     def test_bad_int4_role_rejected(self) -> None:
         env = {**os.environ, "COHERE_METAL_INT4": "not-a-role"}

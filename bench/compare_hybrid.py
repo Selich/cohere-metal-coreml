@@ -8,7 +8,17 @@ import math
 import statistics
 from pathlib import Path
 
-from score import edits, normalize
+ARM_BACKENDS = {"metal-before": "metal", "hybrid-ane": "hybrid", "metal-after": "metal"}
+MATCHED_FIELDS = (
+    "engine",
+    "model",
+    "mode",
+    "int4",
+    "coreml_units",
+    "chip",
+    "macos",
+    "timing",
+)
 
 
 def read_rows(path: Path) -> list[dict]:
@@ -40,13 +50,16 @@ def validate_references(rows: list[dict]) -> dict[str, dict]:
     return refs
 
 
-def validate_arm(name: str, rows: list[dict], ids: list[str]) -> None:
+def validate_arm(
+    name: str, rows: list[dict], ids: list[str], *, backend: str | None = None
+) -> None:
     if [row.get("id") for row in rows] != ids:
         raise SystemExit(f"{name}: missing, duplicate, or reordered clip")
     for row in rows:
         duration = row.get("proc_s")
         if (
             not isinstance(row.get("hyp"), str)
+            or "error" in row
             or type(duration) not in (int, float)
             or not math.isfinite(duration)
             or duration <= 0
@@ -57,9 +70,62 @@ def validate_arm(name: str, rows: list[dict], ids: list[str]) -> None:
             for field in ("coreml_chunks", "metal_chunks")
         ):
             raise SystemExit(f"{name}: invalid backend counts for {row['id']}")
+        if backend == "metal" and row["coreml_chunks"] != 0:
+            raise SystemExit(f"{name}: Metal control used Core ML for {row['id']}")
+
+
+def read_metadata(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"cannot read benchmark metadata {path}: {error}") from error
+    if not isinstance(value, dict):
+        raise SystemExit(f"invalid benchmark metadata {path}")
+    return value
+
+
+def validate_hybrid_metadata(metadata: dict[str, dict], clip_count: int) -> None:
+    """Require the bracketed runs to differ only in encoder backend.
+
+    Historical runs predating version and decoder_prenorm metadata remain
+    comparable if all three arms lack those fields. Never mix known and unknown
+    settings in the same comparison.
+    """
+    for name, backend in ARM_BACKENDS.items():
+        meta = metadata[name]
+        if meta.get("backend") != backend or meta.get("coreml_units") != "ane":
+            raise SystemExit(f"{name}: unexpected backend or Core ML compute units")
+        if (
+            type(meta.get("clips")) is not int
+            or meta["clips"] != clip_count
+            or type(meta.get("failed")) is not int
+            or meta["failed"] != 0
+        ):
+            raise SystemExit(f"{name}: metadata clip count or failures do not match")
+        for field in MATCHED_FIELDS:
+            if not isinstance(meta.get(field), str) or (
+                field != "int4" and not meta[field]
+            ):
+                raise SystemExit(f"{name}: missing or invalid {field} metadata")
+        if "version" in meta and (
+            not isinstance(meta["version"], str) or not meta["version"]
+        ):
+            raise SystemExit(f"{name}: invalid version metadata")
+        if "decoder_prenorm" in meta and type(meta["decoder_prenorm"]) is not bool:
+            raise SystemExit(f"{name}: invalid decoder_prenorm metadata")
+    baseline = metadata["metal-before"]
+    for name in ("hybrid-ane", "metal-after"):
+        for field in (*MATCHED_FIELDS, "version", "decoder_prenorm"):
+            if (field in metadata[name]) != (field in baseline) or metadata[name].get(
+                field
+            ) != baseline.get(field):
+                raise SystemExit(f"{name}: mismatched {field} metadata")
 
 
 def metrics(rows: list[dict], refs: dict[str, dict]) -> dict:
+    # Import the optional text normalizer only when scoring, not validating.
+    from score import edits, normalize
+
     times = sorted(row["proc_s"] for row in rows)
     texts = [
         (normalize(refs[row["id"]]["ref"]).split(), normalize(row["hyp"]).split())
@@ -94,11 +160,15 @@ def main() -> None:
     )
     args = parser.parse_args()
     refs = validate_references(read_rows(args.refs))
-    names = ("metal-before", "hybrid-ane", "metal-after")
+    names = tuple(ARM_BACKENDS)
+    metadata = {
+        name: read_metadata(args.run / f"{name}.jsonl.meta.json") for name in names
+    }
+    validate_hybrid_metadata(metadata, len(refs))
     arms = [read_rows(args.run / f"{name}.jsonl") for name in names]
     ids = list(refs)
     for name, rows in zip(names, arms):
-        validate_arm(name, rows, ids)
+        validate_arm(name, rows, ids, backend=ARM_BACKENDS[name])
     candidate = arms[1]
     groups = {
         "all": set(ids),

@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="427" viewBox="0 0 1040 427" role="img">
+<title>Median latency (lower is better)</title>
+<rect width="100%" height="100%" fill="#161b22"/>
+<g font-family="system-ui,sans-serif" fill="#f0f6fc">
+<text x="24" y="32" font-size="24" font-weight="700">Median latency (lower is better)</text>
+<rect x="290" y="48" width="18" height="13" rx="2" fill="#3778ad"/>
+<text x="315" y="60" font-size="16" fill="#a1aab5">Metal before</text>
+<rect x="500" y="48" width="18" height="13" rx="2" fill="#e9a15b"/>
+<text x="525" y="60" font-size="16" fill="#a1aab5">Hybrid</text>
+<rect x="710" y="48" width="18" height="13" rx="2" fill="#70a985"/>
+<text x="735" y="60" font-size="16" fill="#a1aab5">Metal after</text>
+<text x="278" y="120" font-size="16" text-anchor="end">Full test-clean</text>
+<rect x="290" y="82" width="347.16" height="19" rx="3" fill="#3778ad"/>
+<text x="645.16" y="97" font-size="16">62.7 ms</text>
+<rect x="290" y="108" width="259.94" height="19" rx="3" fill="#e9a15b"/>
+<text x="557.94" y="123" font-size="16">46.9 ms</text>
+<rect x="290" y="134" width="354.51" height="19" rx="3" fill="#70a985"/>
+<text x="652.51" y="149" font-size="16">64.0 ms</text>
+<text x="278" y="225" font-size="16" text-anchor="end">Short-clip pilot</text>
+<rect x="290" y="187" width="311.35" height="19" rx="3" fill="#3778ad"/>
+<text x="609.35" y="202" font-size="16">56.2 ms</text>
+<rect x="290" y="213" width="241.09" height="19" rx="3" fill="#e9a15b"/>
+<text x="539.09" y="228" font-size="16">43.5 ms</text>
+<rect x="290" y="239" width="310.35" height="19" rx="3" fill="#70a985"/>
+<text x="608.35" y="254" font-size="16">56.1 ms</text>
+<text x="278" y="330" font-size="16" text-anchor="end">Experimental 192 (long subset)</text>
+<rect x="290" y="292" width="590.91" height="19" rx="3" fill="#3778ad"/>
+<text x="888.91" y="307" font-size="16">106.7 ms</text>
+<rect x="290" y="318" width="449.15" height="19" rx="3" fill="#e9a15b"/>
+<text x="747.15" y="333" font-size="16">81.1 ms</text>
+<rect x="290" y="344" width="589.95" height="19" rx="3" fill="#70a985"/>
+<text x="887.95" y="359" font-size="16">106.5 ms</text>
+</g>
+</svg>

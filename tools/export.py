@@ -169,7 +169,7 @@ def main() -> None:
     (args.out / "index.json").write_text(json.dumps({"config": config, "tensors": index}, indent=1))
 
     vocab = tok.convert_ids_to_tokens(list(range(dec_cfg.vocab_size)))
-    special = sorted(set(tok.all_special_ids) | {t.id for t in []} | set(tok.added_tokens_decoder.keys()))
+    special = sorted(set(tok.all_special_ids) | set(tok.added_tokens_decoder.keys()))
     (args.out / "vocab.json").write_text(json.dumps({"pieces": vocab, "special": special}, ensure_ascii=False))
     # Keep the model's separate license and attribution with exported inference artifacts.
     repo = Path(__file__).resolve().parent.parent

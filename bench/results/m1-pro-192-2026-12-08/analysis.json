@@ -1,0 +1,90 @@
+{
+  "all": {
+    "metal-before": {
+      "clips": 371,
+      "audio_s": 4661.49,
+      "proc_s": 40.496930255,
+      "word_errors": 181,
+      "reference_words": 12683,
+      "wer": 0.014271071513048962,
+      "rtfx": 115.1072432070197,
+      "p50_ms": 106.720667,
+      "p95_ms": 127.75200000000001,
+      "coreml_chunks": 0,
+      "metal_chunks": 371
+    },
+    "hybrid-ane": {
+      "clips": 371,
+      "audio_s": 4661.49,
+      "proc_s": 30.135709458,
+      "word_errors": 183,
+      "reference_words": 12683,
+      "wer": 0.014428762910983205,
+      "rtfx": 154.6832672546401,
+      "p50_ms": 81.118584,
+      "p95_ms": 93.364625,
+      "coreml_chunks": 371,
+      "metal_chunks": 0
+    },
+    "metal-after": {
+      "clips": 371,
+      "audio_s": 4661.49,
+      "proc_s": 40.315423536,
+      "word_errors": 181,
+      "reference_words": 12683,
+      "wer": 0.014271071513048962,
+      "rtfx": 115.62547509484759,
+      "p50_ms": 106.546792,
+      "p95_ms": 127.602417,
+      "coreml_chunks": 0,
+      "metal_chunks": 371
+    },
+    "identical_hybrid_vs_before": 359,
+    "speedup_vs_before": 1.343818711533584,
+    "speedup_vs_after": 1.337795733403503
+  },
+  "coreml_only": {
+    "metal-before": {
+      "clips": 371,
+      "audio_s": 4661.49,
+      "proc_s": 40.496930255,
+      "word_errors": 181,
+      "reference_words": 12683,
+      "wer": 0.014271071513048962,
+      "rtfx": 115.1072432070197,
+      "p50_ms": 106.720667,
+      "p95_ms": 127.75200000000001,
+      "coreml_chunks": 0,
+      "metal_chunks": 371
+    },
+    "hybrid-ane": {
+      "clips": 371,
+      "audio_s": 4661.49,
+      "proc_s": 30.135709458,
+      "word_errors": 183,
+      "reference_words": 12683,
+      "wer": 0.014428762910983205,
+      "rtfx": 154.6832672546401,
+      "p50_ms": 81.118584,
+      "p95_ms": 93.364625,
+      "coreml_chunks": 371,
+      "metal_chunks": 0
+    },
+    "metal-after": {
+      "clips": 371,
+      "audio_s": 4661.49,
+      "proc_s": 40.315423536,
+      "word_errors": 181,
+      "reference_words": 12683,
+      "wer": 0.014271071513048962,
+      "rtfx": 115.62547509484759,
+      "p50_ms": 106.546792,
+      "p95_ms": 127.602417,
+      "coreml_chunks": 0,
+      "metal_chunks": 371
+    },
+    "identical_hybrid_vs_before": 359,
+    "speedup_vs_before": 1.343818711533584,
+    "speedup_vs_after": 1.337795733403503
+  }
+}

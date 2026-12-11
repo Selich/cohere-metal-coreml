@@ -9,8 +9,9 @@ assignees: ''
 **Environment**
 - Chip and RAM:
 - macOS / SDK / Swift version:
-- `cohere-metal --version`:
+- `cohere-metal --version` and exact Git commit:
 - Model revision, Core ML buckets, compute units:
+- Decoder INT4 roles, `--decoder-prenorm` state, experimental flags:
 
 **Method**
 - Dataset and clip counts (pilot or full test-clean):

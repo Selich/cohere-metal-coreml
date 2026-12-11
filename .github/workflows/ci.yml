@@ -1,0 +1,40 @@
+name: Model-free checks
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apple-silicon:
+    name: Apple Silicon build and contracts
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Inspect toolchain
+        run: |
+          test "$(uname -m)" = arm64
+          swift --version
+          xcrun --sdk macosx --show-sdk-version
+          python3 --version
+      - name: Build the engine
+        run: swift build -c release
+      - name: Run model-free contract tests
+        run: python3 -B -m unittest discover -s tests -v
+      - name: Verify generated benchmark report
+        run: python3 -B bench/readme_report.py --check
+      - name: Verify SwiftPM consumer
+        run: swift run -c release --package-path examples/SwiftConsumer SwiftConsumer --version

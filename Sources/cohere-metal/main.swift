@@ -20,24 +20,36 @@ cohere-metal \(CohereMetalVersion.current): Cohere Transcribe 2.0 Nano on Metal 
 Developer probes: gemmbench, gemvbench, stepbench [cfg...], idlebench <audio> [gap s] [n] (see main.swift).
 Global options: --backend metal|hybrid (default metal), --coreml-units ane|gpu|all|cpu (default ane).
 --experimental-coreml permits unqualified encoder buckets/precision for diagnostics only.
+--decoder-prenorm enables experimental normalized INT4 decoder prepass (off by default).
 Set COHERE_COREML_DIR to the exported encoder packages (default <weights>/coreml).
 The model is read from ~/.cache/cohere-metal/nano, or $COHERE_METAL_DIR (make it with tools/export.py).
 """
 
+// MARK: - Audio I/O
+
 /// Reads any audio file macOS can decode as 16 kHz mono float samples.
 func readAudio(_ path: String) throws -> [Float] {
     let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
-    let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
-    guard let converter = AVAudioConverter(from: file.processingFormat, to: target) else {
-        throw NSError(domain: "audio", code: 1, userInfo: [NSLocalizedDescriptionKey: "cannot convert \(path) to 16 kHz mono"])
+    guard file.processingFormat.sampleRate > 0 else {
+        throw EngineError.invalidInput("invalid audio sample rate for \(path)")
+    }
+    guard let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false),
+          let converter = AVAudioConverter(from: file.processingFormat, to: target) else {
+        throw EngineError.invalidInput("cannot convert \(path) to 16 kHz mono")
     }
     let inCapacity: AVAudioFrameCount = 1 << 16
-    let input = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: inCapacity)!
+    guard let input = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: inCapacity) else {
+        throw EngineError.resourceFailure("could not allocate audio input buffer")
+    }
     var samples: [Float] = []
-    samples.reserveCapacity(Int(Double(file.length) * 16000 / file.processingFormat.sampleRate) + 16)
+    if file.length > 0 {
+        samples.reserveCapacity(Int(Double(file.length) * 16000 / file.processingFormat.sampleRate) + 16)
+    }
     var finished = false
     while true {
-        let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: inCapacity)!
+        guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: inCapacity) else {
+            throw EngineError.resourceFailure("could not allocate audio output buffer")
+        }
         var error: NSError?
         var readError: Error?
         let status = converter.convert(to: out, error: &error) { _, outStatus in
@@ -59,11 +71,15 @@ func readAudio(_ path: String) throws -> [Float] {
         if let readError { throw readError }
         if let error { throw error }
         guard status != .error else { throw EngineError.invalidInput("audio conversion failed for \(path)") }
-        if out.frameLength > 0 { samples.append(contentsOf: UnsafeBufferPointer(start: out.floatChannelData![0], count: Int(out.frameLength))) }
+        if out.frameLength > 0, let channel = out.floatChannelData?[0] {
+            samples.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
+        }
         if status == .endOfStream { break }
     }
     return samples
 }
+
+// MARK: - CLI helpers
 
 func chipName() -> String {
     var size = 0
@@ -73,10 +89,16 @@ func chipName() -> String {
     return String(cString: buf)
 }
 
+func writeStderr(_ message: String) {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+}
+
 func fail(_ message: String) -> Never {
-    FileHandle.standardError.write((message + "\n").data(using: .utf8)!)
+    writeStderr(message)
     exit(2)
 }
+
+// MARK: - Option parsing
 
 var args = Array(CommandLine.arguments.dropFirst())
 if args == ["--version"] || args == ["-V"] {
@@ -121,6 +143,10 @@ func roles(_ value: String) -> Set<Engine.Role> {
 guard let backend = Engine.EncoderBackend(rawValue: takeOption("--backend", default: "metal")) else { fail("invalid backend") }
 guard let units = Engine.CoreMLUnits(rawValue: takeOption("--coreml-units", default: "ane")) else { fail("invalid Core ML compute units") }
 let experimental = takeFlag("--experimental-coreml")
+let decoderPreNorm = takeFlag("--decoder-prenorm")
+if decoderPreNorm && !["transcribe", "eval", "bench", "profile", "stepbench", "idlebench"].contains(args.first ?? "") {
+    fail("--decoder-prenorm is only supported by inference commands")
+}
 if experimental && backend != .hybrid { fail("--experimental-coreml requires --backend hybrid") }
 let coreMLDir = ProcessInfo.processInfo.environment["COHERE_COREML_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
 let mode: Engine.Mode = takeFlag("--verbatim") ? .verbatim : .clean
@@ -128,8 +154,10 @@ let showTiming = takeFlag("--timing")
 if showTiming && args.first != "transcribe" { fail("--timing is only supported by transcribe") }
 let int4 = roles(ProcessInfo.processInfo.environment["COHERE_METAL_INT4"] ?? "all")
 func makeEngine() throws -> Engine {
-    try Engine(int4: int4, backend: backend, coreMLDirectory: coreMLDir, coreMLUnits: units, allowExperimentalCoreML: experimental)
+    try Engine(int4: int4, backend: backend, coreMLDirectory: coreMLDir, coreMLUnits: units, allowExperimentalCoreML: experimental, decoderPreNormalization: decoderPreNorm)
 }
+
+// MARK: - Commands
 
 do {
     switch args.first {
@@ -147,8 +175,8 @@ do {
             let (text, t) = try engine.transcribe(audio, mode: mode)
             print(files.count > 1 ? "\(path): \(text)" : text)
             if showTiming {
-                fail0(String(format: "  %.1f s of audio in %.1f ms (encoder %.1f, decoder %.1f; %d tokens, Core ML %.1f ms, hybrid/Metal chunks %d/%d)",
-                             Double(audio.count) / 16000, t.total * 1000, t.encoder * 1000, t.decoder * 1000, t.tokens, t.coreMLSeconds * 1000, t.coreMLChunks, t.metalChunks))
+                writeStderr(String(format: "  %.1f s of audio in %.1f ms (encoder %.1f, decoder %.1f; %d tokens, Core ML %.1f ms, hybrid/Metal chunks %d/%d)",
+                                   Double(audio.count) / 16000, t.total * 1000, t.encoder * 1000, t.decoder * 1000, t.tokens, t.coreMLSeconds * 1000, t.coreMLChunks, t.metalChunks))
             }
         }
 
@@ -189,8 +217,11 @@ do {
                   let wav = row["wav"] as? String, !wav.isEmpty else {
                 throw EngineError.invalidInput("manifest needs unique nonempty id and wav fields")
             }
-            if let duration = row["dur"], (duration as? Double).map({ !$0.isFinite || $0 < 0 }) ?? true {
-                throw EngineError.invalidInput("manifest duration must be nonnegative and finite")
+            if let duration = row["dur"] {
+                let isBoolean = CFGetTypeID(duration as CFTypeRef) == CFBooleanGetTypeID()
+                if isBoolean || (duration as? Double).map({ !$0.isFinite || $0 < 0 }) ?? true {
+                    throw EngineError.invalidInput("manifest duration must be nonnegative and finite")
+                }
             }
             return row
         }
@@ -241,9 +272,9 @@ do {
         }
         try out.close()
         let meta: [String: Any] = [
-            "engine": "cohere-metal", "version": CohereMetalVersion.current, "backend": backend.rawValue, "coreml_units": units.rawValue, "model": engine.model.config.model, "mode": mode.rawValue,
+            "engine": "cohere-metal", "version": CohereMetalVersion.current, "backend": backend.rawValue, "coreml_units": units.rawValue, "experimental_coreml": experimental, "model": engine.model.config.model, "mode": mode.rawValue,
             "int4": int4.count == Engine.Role.allCases.count ? "all" : int4.map(\.rawValue).sorted().joined(separator: ","),
-            "load_s": loadS, "clips": clips.count, "failed": failed, "audio_s": audioS, "proc_s": procS,
+            "decoder_prenorm": decoderPreNorm, "load_s": loadS, "clips": clips.count, "failed": failed, "audio_s": audioS, "proc_s": procS,
             "chip": chipName(), "macos": ProcessInfo.processInfo.operatingSystemVersionString,
             "timing": "wall clock around Engine.transcribe on 16 kHz samples in memory (features + Metal/Core ML encoder + Metal decoder + detokenize)",
         ]
@@ -303,7 +334,7 @@ do {
                       [1, 2, 4, 8].contains(n), rows[r] == nil else { fail("invalid stepbench row option \(kv)") }
                 rows[r] = n
             }
-            return try Engine(int4: four, rows: rows)
+            return try Engine(int4: four, rows: rows, decoderPreNormalization: decoderPreNorm)
         }
         var best = [Double](repeating: .infinity, count: engines.count), idle = best
         for _ in 0..<8 {
@@ -348,8 +379,4 @@ do {
     }
 } catch {
     fail("error: \(error.localizedDescription)")
-}
-
-func fail0(_ message: String) {
-    FileHandle.standardError.write((message + "\n").data(using: .utf8)!)
 }

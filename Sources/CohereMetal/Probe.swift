@@ -26,8 +26,9 @@ public enum GemmProbe {
         let xr = xh.map { Float($0) }, wr = wh.map { Float($0) }
         var ref = [Float](repeating: 0, count: M * N)
         if epi == 5 {
-            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, Int32(M), Int32(N), Int32(K), 1, xr, Int32(K), wr, Int32(K), 0,
-                        &ref, Int32(N))
+            var wt = [Float](repeating: 0, count: K * N)
+            vDSP_mtrans(wr, 1, &wt, 1, vDSP_Length(K), vDSP_Length(N))
+            vDSP_mmul(xr, 1, wt, 1, &ref, 1, vDSP_Length(M), vDSP_Length(N), vDSP_Length(K))
         }
         var line = String(format: "M=%4d N=%4d K=%4d %@:", M, N, K, paired ? "paired" : "")
         var results: [(String, Double)] = []
@@ -84,12 +85,12 @@ public enum GemvProbe {
         for r in [1, 2, 4, 8] {
             for threads in [64, 128, 256] {
                 let pipe = try gpu.pipeline("gemv_q8_r\(r)", ints: [0: paired ? 1 : 0], bools: [2: false, 4: false])
-                var params = (Int32(N), Int32(K), Float(1), Float(0))
+                var params = (Int32(N), Int32(K), Int32(1), Float(1), Float(0))
                 let perGroup = threads / 32 * r
                 func encode(_ e: MTLComputeCommandEncoder) {
                     e.setComputePipelineState(pipe)
                     e.setBuffer(bw, offset: 0, index: 0); e.setBuffer(bx, offset: 0, index: 1); e.setBuffer(bs, offset: 0, index: 2)
-                    e.setBuffer(by, offset: 0, index: 3); e.setBytes(&params, length: 16, index: 4); e.setBuffer(st, offset: 0, index: 5)
+                    e.setBuffer(by, offset: 0, index: 3); e.setBytes(&params, length: 20, index: 4); e.setBuffer(st, offset: 0, index: 5)
                     e.setBuffer(bs, offset: 0, index: 6)
                     e.dispatchThreadgroups(MTLSize(width: (N + perGroup - 1) / perGroup, height: 1, depth: 1),
                                            threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))

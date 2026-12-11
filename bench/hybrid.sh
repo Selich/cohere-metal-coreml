@@ -23,7 +23,12 @@ fi
 [[ -f "$manifest" && -f "$refs" ]]
 export COHERE_METAL_INT4=all
 for name in metal-before hybrid-ane metal-after; do
-  [[ ! -e "$run/$name.jsonl" ]] || { echo "Refusing overwrite: $run/$name.jsonl" >&2; exit 2; }
+  for output in "$run/$name.jsonl" "$run/$name.jsonl.meta.json"; do
+    [[ ! -e "$output" ]] || { echo "Refusing overwrite: $output" >&2; exit 2; }
+  done
+done
+for output in "$run/analysis.json" "$run/scores.txt" "$run/memory-pressure.txt"; do
+  [[ ! -e "$output" ]] || { echo "Refusing overwrite: $output" >&2; exit 2; }
 done
 for name in metal-before hybrid-ane metal-after; do
   backend=metal
@@ -31,7 +36,7 @@ for name in metal-before hybrid-ane metal-after; do
   "$bin" eval --manifest "$manifest" --out "$run/$name.jsonl" --backend "$backend" --coreml-units ane --verbatim
   memory_pressure -Q >> "$run/memory-pressure.txt"
 done
+# Validate matched clips and configuration before publishing either score report.
+analysis=$("$py" "$here/compare_hybrid.py" "$refs" "$run")
+printf '%s\n' "$analysis" > "$run/analysis.json"
 "$py" "$here/score.py" "$refs" "$run/metal-before.jsonl" "$run/hybrid-ane.jsonl" "$run/metal-after.jsonl" | tee "$run/scores.txt"
-
-# Fail rather than publish a speed/WER comparison with missing or mismatched clips.
-"$py" "$here/compare_hybrid.py" "$refs" "$run" > "$run/analysis.json"

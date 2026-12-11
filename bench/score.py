@@ -51,9 +51,12 @@ def main() -> None:
             audio += durs[row["id"]]
         missing = len(refs) - len(rows)
         procs.sort()
-        rtfx = audio / sum(procs) if audio else float("nan")
-        print(f"{path.stem:34} {len(rows):>5} {errors / words:>6.2%} {rtfx:>6.0f} {statistics.median(procs) * 1000:>7.1f} "
-              f"{procs[int(len(procs) * 0.95)] * 1000:>7.1f} {meta.get('load_s', float('nan')):>6.2f}"
+        wer = errors / words if words else float("nan")
+        rtfx = audio / sum(procs) if audio and procs else float("nan")
+        p50 = statistics.median(procs) * 1000 if procs else float("nan")
+        p95 = procs[int(len(procs) * 0.95)] * 1000 if procs else float("nan")
+        print(f"{path.stem:34} {len(rows):>5} {wer:>6.2%} {rtfx:>6.0f} {p50:>7.1f} "
+              f"{p95:>7.1f} {meta.get('load_s', float('nan')):>6.2f}"
               + (f"  ({failed} failed)" if failed else "") + (f"  ({missing} not run)" if missing else ""))
 
 

@@ -1,0 +1,7 @@
+#!/bin/sh
+# GitHub Actions cannot edit a commit already being pushed. Refresh locally;
+# if a new benchmark was recorded, stop for review and a follow-up commit.
+set -eu
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+exec python3 -B bench/prepush.py --hook

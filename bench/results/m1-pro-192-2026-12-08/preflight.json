@@ -1,0 +1,38 @@
+[
+  {
+    "bucket": 192,
+    "preflight": [
+      {
+        "id": "1188-133604-0020",
+        "frames": 129,
+        "coreml_rmse": 0.011911758061423057,
+        "padded_rmse": 8.670192560833995e-07,
+        "exact_rmse": 9.34519284789024e-07,
+        "ane_cost_fraction": 0.9995197630021724,
+        "passed": true,
+        "returncode": 0
+      },
+      {
+        "id": "1221-135767-0007",
+        "frames": 160,
+        "coreml_rmse": 0.011426702154846561,
+        "padded_rmse": 0.0,
+        "exact_rmse": 9.212236616105364e-07,
+        "ane_cost_fraction": 0.9995197630021724,
+        "passed": true,
+        "returncode": 0
+      },
+      {
+        "id": "2961-960-0002",
+        "frames": 192,
+        "coreml_rmse": 0.01118470319422612,
+        "padded_rmse": 0.0,
+        "exact_rmse": 9.63555899069848e-07,
+        "ane_cost_fraction": 0.9995197630021724,
+        "passed": true,
+        "returncode": 0
+      }
+    ],
+    "preflight_passed": true
+  }
+]

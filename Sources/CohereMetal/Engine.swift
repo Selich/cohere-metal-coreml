@@ -8,6 +8,12 @@ public final class Engine {
     public enum CoreMLUnits: String { case ane, gpu, all, cpu }
     public let backend: EncoderBackend
     private let coreML: CoreMLEncoder?
+    /// The experimental prepass owns its pipeline and scratch buffers together.
+    private struct DecoderPreNorm {
+        let pipeline: MTLComputePipelineState
+        let weighted, stats: MTLBuffer
+    }
+    private let decoderPreNorm: DecoderPreNorm?
 
     public struct Timing {
         public var mel: Double = 0, encoder: Double = 0, decoder: Double = 0, cpuEncode: Double = 0, tokens = 0, steps = 0
@@ -41,15 +47,29 @@ public final class Engine {
     private var packed: MTLBuffer!
     private var dec: DecoderRefs!
 
+    // MARK: - Initialization & decoder quantization
+
     /// `int4`: decoder roles stored at 4 bits; the rest are int8. All 4-bit scores the same as fp16 (see README, Accuracy)
     /// and reads 37% fewer bytes per token than int8.
     /// `rows`: rows per simdgroup in a role's matrix-vector product (tuning).
+    /// `decoderPreNormalization`: experimental single-token Q4 normalization reuse, opt-in.
     public init(folder: URL = Model.defaultFolder, int4: Set<Role> = Set(Role.allCases), rows: [Role: Int] = [:],
                 backend: EncoderBackend = .metal, coreMLDirectory: URL? = nil, coreMLUnits: CoreMLUnits = .ane,
-                allowExperimentalCoreML: Bool = false) throws {
+                allowExperimentalCoreML: Bool = false, decoderPreNormalization: Bool = false) throws {
         gpu = try GPU()
         model = try Model(device: gpu.device, folder: folder)
         cfg = model.config
+        if decoderPreNormalization {
+            // Model validation enforces the Nano decoder's 1024-wide hidden state.
+            // The kernel stores one sum per 32-value group plus one inverse RMS.
+            let width = cfg.decoder.dim
+            decoderPreNorm = try DecoderPreNorm(
+                pipeline: gpu.pipeline("dec_prenorm"),
+                weighted: gpu.buffer(bytes: width * MemoryLayout<Float>.stride),
+                stats: gpu.buffer(bytes: (width / 32 + 1) * MemoryLayout<Float>.stride))
+        } else {
+            decoderPreNorm = nil
+        }
         self.backend = backend
         coreML = backend == .hybrid ? try CoreMLEncoder(directory: coreMLDirectory ?? folder.appendingPathComponent("coreml"),
                                                         weights: folder, units: coreMLUnits, dim: cfg.encoder.dim,
@@ -134,6 +154,7 @@ public final class Engine {
         let q: Int, s: Int  // offsets of the packed weights and of the scales
         let pipeline: MTLComputePipelineState
         let rowsPerSimdgroup: Int
+        let preNormalized: Bool
         let multiRow: MTLComputePipelineState  // one row per simdgroup, up to maxRows tokens
     }
 
@@ -203,10 +224,13 @@ public final class Engine {
             }
             let four = int4.contains(role), rows = rowChoice[role] ?? (four ? (role == .head ? 2 : 1) : role == .gateUp ? 2 : 4)
             let kind = four ? "q4" : "q8"
-            let pipeline = try gpu.pipeline("gemv_\(kind)_r\(rows)", ints: [0: epi.rawValue], bools: [2: true, 4: norm])
+            let preNormalized = four && norm && decoderPreNorm != nil && model.entries[name]?.shape.last == cfg.decoder.dim
+            var constants = [2: true, 4: norm]
+            if preNormalized { constants[5] = true }
+            let pipeline = try gpu.pipeline("gemv_\(kind)_r\(rows)", ints: [0: epi.rawValue], bools: constants)
             let multiRow = try gpu.pipeline("gemv_\(kind)_r1_rows", ints: [0: epi.rawValue], bools: [2: true, 4: norm])
             let (q, sc) = at[name]!
-            return Mat(q: q, s: sc, pipeline: pipeline, rowsPerSimdgroup: rows, multiRow: multiRow)
+            return Mat(q: q, s: sc, pipeline: pipeline, rowsPerSimdgroup: rows, preNormalized: preNormalized, multiRow: multiRow)
         }
         let cacheStride = dc.kv_heads * maxLen * dc.head_dim * 2
         dec = DecoderRefs(
@@ -226,7 +250,7 @@ public final class Engine {
             next: try gpu.pipeline("dec_next"), embedRow: try gpu.pipeline("dec_embed"))
     }
 
-    // MARK: - public API
+    // MARK: - Public API
 
     /// Transcribes 16 kHz mono samples in [-1, 1).
     public func transcribe(_ audio: [Float], mode: Mode = .clean) throws -> (text: String, timing: Timing) {
@@ -279,7 +303,7 @@ public final class Engine {
         return out
     }
 
-    // MARK: - one chunk
+    // MARK: - Chunk execution
 
     private func transcribeChunk(_ audio: [Float], mode: Mode) throws -> (String, Timing) {
         var timing = Timing()
@@ -287,6 +311,9 @@ public final class Engine {
         let T = audio.count / cfg.mel.hop  // the frames the extractor keeps
         guard T >= 2 else { return ("", timing) }
         let T1 = (T - 1) / 2 + 1, T2 = (T1 - 1) / 2 + 1, T3 = (T2 - 1) / 2 + 1
+        guard audio.count * MemoryLayout<Float>.stride <= audioBuf.length, T <= maxFrames, T3 <= maxT3 else {
+            throw EngineError.invalidInput("audio chunk exceeds allocated buffer capacity")
+        }
         audio.withUnsafeBytes { _ = memcpy(audioBuf.contents(), $0.baseAddress!, $0.count) }
         timing.mel = Date().timeIntervalSince(t0)  // the copy; the features themselves are made on the GPU
 
@@ -374,7 +401,7 @@ public final class Engine {
         return (detok.decode(ids), timing)
     }
 
-    // MARK: - encoding helpers
+    // MARK: - Metal encoding helpers
 
     private enum Epi: Int32 { case store = 0, swiglu = 1, glu = 2, silu = 3, residual = 4, float = 5 }
 
@@ -420,16 +447,30 @@ public final class Engine {
     /// weight in front of this matrix (for the pipelines built with NORM). xOffset: byte offset of the first row.
     private func gemv(_ pass: Pass, _ label: String, _ w: Mat, x: MTLBuffer, xOffset: Int = 0, out: MTLBuffer, N: Int, K: Int,
                       rows: Int, norm: Int = 0) throws {
+        let preNorm = rows == 1 && w.preNormalized ? decoderPreNorm : nil
+        if let preNorm {
+            let pre = try pass.begin("decoder prenorm")
+            pre.setComputePipelineState(preNorm.pipeline)
+            pre.setBuffer(x, offset: xOffset, index: 0)
+            pre.setBuffer(model.buffer, offset: norm, index: 1)
+            pre.setBuffer(preNorm.weighted, offset: 0, index: 2)
+            pre.setBuffer(preNorm.stats, offset: 0, index: 3)
+            pre.setBuffer(state, offset: 0, index: 4)
+            var eps = Float(cfg.decoder.eps)
+            pre.setBytes(&eps, length: 4, index: 5)
+            pre.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                                     threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
+        }
         let e = try pass.begin(label)
         e.setComputePipelineState(rows > 1 ? w.multiRow : w.pipeline)
         e.setBuffer(packed, offset: w.q, index: 0)
-        e.setBuffer(x, offset: xOffset, index: 1)
+        e.setBuffer(preNorm?.weighted ?? x, offset: preNorm == nil ? xOffset : 0, index: 1)
         e.setBuffer(packed, offset: w.s, index: 2)
         e.setBuffer(out, offset: 0, index: 3)
         var params = (Int32(N), Int32(K), Int32(rows), Float(1), Float(cfg.decoder.eps))
         e.setBytes(&params, length: 20, index: 4)
         e.setBuffer(state, offset: 0, index: 5)
-        e.setBuffer(model.buffer, offset: norm, index: 6)
+        e.setBuffer(preNorm?.stats ?? model.buffer, offset: preNorm == nil ? norm : 0, index: 6)
         let perGroup = 8 * (rows > 1 ? 1 : w.rowsPerSimdgroup)
         e.dispatchThreadgroups(MTLSize(width: (N + perGroup - 1) / perGroup, height: 1, depth: 1),
                                threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
@@ -461,6 +502,8 @@ public final class Engine {
         e.dispatchThreadgroups(MTLSize(width: rows, height: qHeads + kHeads, depth: 1),
                                threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
     }
+
+    // MARK: - Frontend & encoder passes
 
     private func encodeFrontend(_ pass: Pass, samples: Int, T: Int, T1: Int, T2: Int, T3: Int) throws {
         let D = cfg.encoder.dim
@@ -576,6 +619,8 @@ public final class Engine {
         }
         // reset the self-attention cache is unnecessary: positions are written before they are read
     }
+
+    // MARK: - Decoder passes & warmup
 
     /// GPU milliseconds per decoder step, for tuning: `idle` steps return at once (what a step costs in launches alone);
     /// otherwise full steps over S cross-attention keys (the end token is disabled so every step runs).

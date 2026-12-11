@@ -1,0 +1,18 @@
+{
+  "audio_s" : 4661.4900000000025,
+  "backend" : "hybrid",
+  "chip" : "Apple M1 Pro",
+  "clips" : 371,
+  "coreml_units" : "ane",
+  "decoder_prenorm" : false,
+  "engine" : "cohere-metal",
+  "failed" : 0,
+  "int4" : "all",
+  "load_s" : 28.000307083129883,
+  "macos" : "Version 26.7.3 (Build 25G342)",
+  "mode" : "verbatim",
+  "model" : "CohereLabs\/cohere-transcribe-2.0-nano",
+  "proc_s" : 30.135709457999983,
+  "timing" : "wall clock around Engine.transcribe on 16 kHz samples in memory (features + Metal\/Core ML encoder + Metal decoder + detokenize)",
+  "version" : "0.2.1"
+}

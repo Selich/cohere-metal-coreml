@@ -224,6 +224,8 @@ kernel void rmsnorm_rows(device const float *x [[buffer(0)]],
 
 constant bool NORM [[function_constant(4)]];
 constant bool NORM_ = is_function_constant_defined(NORM) ? NORM : false;
+constant bool PRENORM [[function_constant(5)]];
+constant bool PRENORM_ = is_function_constant_defined(PRENORM) ? PRENORM : false;
 
 struct GemvParams {
     int N, K;
@@ -232,14 +234,40 @@ struct GemvParams {
     float eps;    // NORM epsilon
 };
 
+// Single-token normalized Q4 prepass: weighted fp32 values and one sum per 32-value group.
+// Stats[32] holds the common inverse RMS; this path is only selected for K=1024.
+kernel void dec_prenorm(device const float4 *x [[buffer(0)]],
+                             device const float4 *w [[buffer(1)]],
+                             device float4 *weighted [[buffer(2)]],
+                             device float *stats [[buffer(3)]],
+                             device const DecState *st [[buffer(4)]],
+                             constant float &eps [[buffer(5)]],
+                             uint lane [[thread_index_in_simdgroup]])
+{
+    if (st->done) return;
+    float ss = 0.0f;
+    float4 xs4 = 0.0f;
+    _Pragma("unroll")
+    for (int i = 0; i < 8; ++i) {
+        float4 v = x[lane * 8 + i];
+        ss += dot(v, v);
+        v *= w[lane * 8 + i];
+        weighted[lane * 8 + i] = v;
+        xs4 += v;
+    }
+    stats[lane] = xs4.x + xs4.y + xs4.z + xs4.w;
+    const float inv = rsqrt(simd_sum(ss) / 1024.0f + eps);
+    if (lane == 0) stats[32] = inv;
+}
+
 template <int GV_ROWS, int NV>
 inline void gemv_store(thread float (&acc)[GV_ROWS][NV], thread float (&acc2)[GV_ROWS][NV], thread float (&ss)[NV],
-                       device void *out, constant GemvParams &p, int M, int row0, uint lane)
+                       device void *out, constant GemvParams &p, int M, int row0, uint lane, device const float *stats)
 {
     const bool paired = EPI == EPI_SWIGLU;
     for (int v = 0; v < NV; ++v) {
         if (v >= M) break;
-        const float inv = NORM_ ? rsqrt(simd_sum(ss[v]) / p.K + p.eps) : 1.0f;
+        const float inv = PRENORM_ ? stats[32] : (NORM_ ? rsqrt(simd_sum(ss[v]) / p.K + p.eps) : 1.0f);
         for (int r = 0; r < GV_ROWS; ++r) {
             const float a = simd_sum(acc[r][v]) * inv;
             const float b = paired ? simd_sum(acc2[r][v]) * inv : 0.0f;
@@ -303,7 +331,7 @@ kernel void gemv_q8(device const char *W [[buffer(0)]],
             }
         }
     }
-    gemv_store<GV_ROWS, NV>(acc, acc2, ss, out, p, M, row0, lane);
+    gemv_store<GV_ROWS, NV>(acc, acc2, ss, out, p, M, row0, lane, normW);
 }
 
 // 4-bit weights: each row is split into groups of 32 along K, and each group has its own scale and offset
@@ -338,7 +366,11 @@ kernel void gemv_q4(device const uint4 *W [[buffer(0)]],
         for (int v = 0; v < NV; ++v) {
             if (v >= M) break;
             float4 xv[8];
-            if (NORM_) {
+            if (PRENORM_) {
+                device const float4 *xf = (device const float4 *)((device const float *)xin + g * 32);
+                _Pragma("unroll")
+                for (int i = 0; i < 8; ++i) xv[i] = xf[i];
+            } else if (NORM_) {
                 device const float4 *xf = (device const float4 *)((device const float *)xin + v * p.K + g * 32);
                 device const float4 *nw = (device const float4 *)(normW + g * 32);
                 _Pragma("unroll")
@@ -348,10 +380,15 @@ kernel void gemv_q4(device const uint4 *W [[buffer(0)]],
                 _Pragma("unroll")
                 for (int i = 0; i < 8; ++i) xv[i] = float4(xh[i]);
             }
-            float4 xs4 = 0;
-            _Pragma("unroll")
-            for (int i = 0; i < 8; ++i) xs4 += xv[i];
-            const float xsum = xs4.x + xs4.y + xs4.z + xs4.w;
+            float xsum;
+            if (PRENORM_) {
+                xsum = normW[g];
+            } else {
+                float4 xs4 = 0;
+                _Pragma("unroll")
+                for (int i = 0; i < 8; ++i) xs4 += xv[i];
+                xsum = xs4.x + xs4.y + xs4.z + xs4.w;
+            }
             _Pragma("unroll")
             for (int r = 0; r < GV_ROWS; ++r) {
                 for (int half_ = 0; half_ < (paired ? 2 : 1); ++half_) {
@@ -368,7 +405,7 @@ kernel void gemv_q4(device const uint4 *W [[buffer(0)]],
             }
         }
     }
-    gemv_store<GV_ROWS, NV>(acc, acc2, ss, out, p, M, row0, lane);
+    gemv_store<GV_ROWS, NV>(acc, acc2, ss, out, p, M, row0, lane, normW);
 }
 
 template [[host_name("gemv_q8_r1")]] kernel void gemv_q8<1, 1>(device const char *, device const void *,

@@ -2,6 +2,22 @@
 
 All notable changes to this independent fork are documented here. The engine command and MIT/Apache model-license distinction remain unchanged. Version numbers use semantic versioning for this early-stage project.
 
+## Unreleased
+
+### Added
+
+- Opt-in `--decoder-prenorm` CLI flag and `Engine.init(..., decoderPreNormalization:)` parameter to share FP32 weighted activations, group sums, and inverse RMS across single-row INT4 decoder projections (disabled by default; documented on a 144-clip M1 Pro comparison).
+- Experimental `--palettize-bits {6,8}` weight-only K-means palettization option in `tools/export_coreml.py` (requires `--experimental` and FP16 compute; rejected by default runtime unless `--experimental-coreml` is passed).
+- Experimental 192-frame long-clip Core ML benchmark results and receipts (`bench/results/m1-pro-192-2026-12-08/`), Core ML optimization roadmap (`docs/coreml-roadmap.md`), and benchmark evaluation plan (`bench/evaluation-plan.md`).
+- Model-free GitHub Actions CI (`.github/workflows/ci.yml`), deterministic README/SVG benchmark generator (`bench/readme_report.py`), optional local pre-push refresh hook (`.githooks/pre-push`, `bench/prepush.py`), and contributor guide (`CONTRIBUTING.md`).
+- Stricter benchmark metadata validation in `bench/compare_hybrid.py` (matching `version` and `decoder_prenorm` across arms while remaining compatible with legacy runs) and `experimental_coreml` recording in `eval` sidecar metadata.
+
+### Fixed
+
+- Fixed `GemvProbe.run` (`gemvbench`) passing a 16-byte parameter struct instead of the 20-byte `GemvParams` expected by `Kernels.metal`, and replaced deprecated `cblas_sgemm` with `vDSP_mtrans`/`vDSP_mmul` for a zero-warning release build.
+- Hardened `cohere-metal` CLI audio buffer allocation (removed force-unwraps and zero-sample-rate crash), rejected boolean `"dur"` values in `eval` manifests, allowed `--decoder-prenorm` in `stepbench`, and added defensive chunk capacity and `dec_prenorm` width invariants in `Engine.swift`.
+- Prevented division-by-zero crashes in `bench/score.py` on empty or all-failed result files, improved missing-dataset diagnostics in `bench/prepush.py`, and cleaned up an unused variable in `tools/reference.py` and dead code in `tools/export.py`.
+
 ## 0.2.1 — 2026-12-08
 
 ### Fixed and improved

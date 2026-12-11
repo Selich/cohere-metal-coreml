@@ -138,6 +138,12 @@ def main() -> None:
     parser.add_argument("--buckets", type=int, nargs="+", default=[64, 128])
     parser.add_argument("--precision", choices=["fp16", "mixed"], default="fp16")
     parser.add_argument(
+        "--palettize-bits",
+        type=int,
+        choices=[6, 8],
+        help="experimental weight-only Core ML palettization (FP16 compute)",
+    )
+    parser.add_argument(
         "--compile", action="store_true", help="also save reusable .mlmodelc bundles"
     )
     parser.add_argument(
@@ -152,6 +158,8 @@ def main() -> None:
         args.precision != "fp16" or not set(args.buckets) <= {64, 128}
     ):
         parser.error("unqualified buckets or precision require --experimental")
+    if args.palettize_bits and (not args.experimental or args.precision != "fp16"):
+        parser.error("palettization requires --experimental and FP16 compute")
     buckets = sorted(set(args.buckets))
     for frames in buckets:
         package = args.out / f"encoder-{frames}.mlpackage"
@@ -194,9 +202,36 @@ def main() -> None:
             compute_precision=precision,
             skip_model_load=True,
         )
+        if args.palettize_bits:
+            # Compress large constant weights of the projections, not small
+            # normalization or RoPE constants. Compute precision stays FP16.
+            config = ct.optimize.coreml.OpPalettizerConfig(
+                mode="kmeans",
+                nbits=args.palettize_bits,
+                weight_threshold=32768,
+                num_kmeans_workers=1,
+            )
+            model = ct.optimize.coreml.palettize_weights(
+                model,
+                config=ct.optimize.coreml.OptimizationConfig(
+                    op_type_configs={
+                        name: config for name in ("conv", "linear", "matmul")
+                    }
+                ),
+            )
         model.user_defined_metadata["weights_index_sha256"] = index_hash
         model.user_defined_metadata["weights_sha256"] = weights_hash
-        model.user_defined_metadata["precision"] = args.precision
+        # The runtime only accepts plain FP16 by default. A compressed package
+        # cannot accidentally masquerade as a previously qualified export.
+        model.user_defined_metadata["precision"] = (
+            f"fp16-palettized-{args.palettize_bits}"
+            if args.palettize_bits
+            else args.precision
+        )
+        if args.palettize_bits:
+            model.user_defined_metadata["weight_compression"] = (
+                f"kmeans-{args.palettize_bits}bit"
+            )
         model.user_defined_metadata["source_model"] = w.config["model"]
         model.user_defined_metadata["source_revision"] = w.config.get(
             "revision", "unspecified"
@@ -204,6 +239,11 @@ def main() -> None:
         model.user_defined_metadata["license"] = "Apache-2.0"
         model.user_defined_metadata["modifications"] = (
             "Folded FP16/FP32 weights; Core ML masked Conformer encoder"
+            + (
+                f"; {args.palettize_bits}-bit weight palettization"
+                if args.palettize_bits
+                else ""
+            )
         )
         model.save(str(package))
         print(f"Saved {package}", flush=True)

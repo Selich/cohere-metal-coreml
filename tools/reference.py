@@ -113,7 +113,7 @@ def encoder(W: Weights, feats: torch.Tensor, record: dict | None = None) -> torc
 
 def decode(W: Weights, enc: torch.Tensor, prompt: list[int], record: dict | None = None) -> list[int]:
     c = W.config["decoder"]
-    D, H, KV, hd, eps = c["dim"], c["heads"], c["kv_heads"], c["head_dim"], c["eps"]
+    H, KV, hd, eps = c["heads"], c["kv_heads"], c["head_dim"], c["eps"]
     L, S = c["layers"], enc.shape[0]
     cross = []
     for i in range(L):
